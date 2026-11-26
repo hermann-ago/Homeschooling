@@ -61,6 +61,92 @@ def payload(text, voice, language, rate, *, verbatim=True):
     return result
 
 
+def _recording_pieces(sentences, language):
+    from .speech_text import say_grouped_integers, say_marked_syllables, say_printed_number, split_number_row
+
+    rows = [split_number_row(row['text'], language) for row in sentences]
+    if not any(rows):
+        return []
+    pieces, pending = [], []
+    for sentence, row in zip(sentences, rows):
+        if row:
+            if pending:
+                pieces.append(' '.join(pending))
+                pending.clear()
+            pieces.extend(f"{item.strip(' .,;:…')}." for item in row)
+        else:
+            text = say_marked_syllables(say_printed_number(sentence['text'], language), language)
+            if pending and sum(map(len, pending)) + len(text) > 1200:
+                pieces.append(' '.join(pending))
+                pending.clear()
+            pending.append(text)
+    if pending:
+        pieces.append(' '.join(pending))
+    return [say_grouped_integers(piece, language) for piece in pieces]
+
+
+def _join_recordings(recordings):
+    output = io.BytesIO()
+    duration = 0
+    rate = None
+    with wave.open(output, 'wb') as target:
+        for data in recordings:
+            with wave.open(io.BytesIO(data)) as source:
+                if source.getnchannels() != 1 or source.getsampwidth() != 2:
+                    raise alignment.AlignmentError('Narration pieces must be mono 16-bit audio.')
+                if rate is None:
+                    rate = source.getframerate()
+                    target.setparams((1, 2, rate, 0, 'NONE', 'not compressed'))
+                elif source.getframerate() != rate:
+                    raise alignment.AlignmentError('Narration pieces use different sample rates.')
+                else:
+                    target.writeframesraw(bytes(round(rate * .15) * 2))
+                    duration += round(rate * .15) / rate
+                target.writeframesraw(source.readframes(source.getnframes()))
+                duration += source.getnframes() / rate
+    return output.getvalue(), duration
+
+
+def _save_raw(ctx, folder, request_id, data, duration, text):
+    with ctx.store.transaction(kind='tutor.narrator_raw_block') as tx:
+        path, digest = tx.add_blob(data, folder,
+                                   f"block-{hashlib.sha256(request_id.encode()).hexdigest()[:24]}.wav", 'audio/wav')
+    part = {'path': path, 'sha256': digest, 'duration': duration, 'timing': 'alignment_pending',
+            'script_sha256': hashlib.sha256(text.encode()).hexdigest()}
+    ctx.ai.ledger.save_part(request_id, part)
+    return part
+
+
+def _record(ctx, folder, request_id, request, scope_id):
+    ledger = ctx.ai.ledger
+    if ledger.request_state(request_id) not in (None, 'rejected'):
+        raise BudgetError('This audio block was already sent. Its saved outcome needs review; it will not be purchased again.')
+    # Wait before saving a reservation so a restart while queued cannot create an uncertain charge.
+    _provider_slot(ledger, request_id)
+    ledger.reserve(request_id, 'voice', expressive.maximum_cost(request), ctx.ai.limits,
+                   provider=expressive.PROVIDER, model=expressive.MODEL, operation='narration', scope_id=scope_id)
+    try:
+        result = ctx.ai._post('https://generativelanguage.googleapis.com/v1beta/interactions',
+                             {'x-goog-api-key': ctx.ai.key('google')}, request, request_id)
+    except ContentRejectedError as exc:
+        part = {'fallback': True, 'reason': str(exc), 'duration': 0, 'timing': 'device'}
+        ledger.save_part(request_id, part)
+        return part
+    usage = result.get('usage') or {}
+    inp, out = usage.get('total_input_tokens'), usage.get('total_output_tokens')
+    if isinstance(inp, int) and isinstance(out, int) and min(inp, out) >= 0:
+        ledger.settle(request_id, token_cost(inp, out, *expressive.rates()), usage)
+    else:
+        ledger.mark(request_id, 'uncertain')
+    output = result.get('output_audio') or next((item for step in result.get('steps', [])
+        if step.get('type') == 'model_output' for item in step.get('content', []) if item.get('type') == 'audio'), None)
+    if result.get('status') != 'completed' or not output or output.get('mime_type', 'audio/wav') != 'audio/wav':
+        raise alignment.AlignmentError('The paid voice reply was incomplete; no new recording will be purchased automatically.')
+    data = base64.b64decode(output['data'], validate=True)
+    _, duration = alignment._wav(data)
+    return _save_raw(ctx, folder, request_id, data, duration, request['input'][0]['content'][0]['text'])
+
+
 def clip(data, start, end):
     with wave.open(io.BytesIO(data)) as source:
         rate = source.getframerate()
@@ -137,7 +223,11 @@ def generate(ctx, topic, passage, *, voice='Achird', rate=.9, language='en-US', 
 
 
 def _generate(ctx, topic, passage, voice, rate, language, dry_run, purpose, maximum_usd, repair_block,retry_missing=False):
-    sentences = passage['sentences']
+    from .speech_text import say_grouped_integers, say_marked_syllables, say_math, say_printed_number
+
+    original_sentences = passage['sentences']
+    sentences = [{**sentence, 'text': alignment.speak_decimals(say_math(sentence['text'], language), language)}
+                 for sentence in original_sentences]
     if not sentences:
         raise ValueError('This lesson has no text to narrate')
     jobs={j['id']:j for j in ctx.ai.ledger.jobs()}
@@ -161,16 +251,32 @@ def _generate(ctx, topic, passage, voice, rate, language, dry_run, purpose, maxi
                     'parts': count, 'completed_parts': count, 'job_status': manifest.get('job_status','ready'),
                     'fallback_parts':manifest.get('fallback_parts',0),
                     'provider': expressive.PROVIDER, 'model': expressive.MODEL}
-    for sentence in sentences:
-        alignment.normalize(sentence['text'], language)  # check unsupported forms before purchasing
-    sections = blocks(sentences)
     ledger = ctx.ai.ledger
     # Preserve every identity declared by an older partial job, including blocks
     # not yet sent. New lessons receive the stricter read-verbatim direction.
-    declared={rid for job in ledger.jobs() if job.get('passage_sha256')==passage['passage_sha256']
-              for rid in job.get('request_ids',[])}
+    declared = {request_id for job in jobs.values() if job.get('passage_sha256') == passage['passage_sha256']
+                for request_id in (*job.get('request_ids', []), *job.get('base_request_ids', []))}
+    def known_request(request_id):
+        return request_id in declared or bool(ledger.part(request_id)) or ledger.request_state(request_id) is not None
+
+    sections = blocks(sentences)
+    if sentences != original_sentences:
+        def request_ids_for(blocks):
+            return {identity(text, voice, language, rate, verbatim=verbatim)
+                    for _, _, text in blocks for verbatim in (True, False)}
+
+        original_sections = blocks(original_sentences)
+        original_ids = request_ids_for(original_sections)
+        spoken_ids = request_ids_for(sections)
+        # Identical blocks are shared by both plans and cannot identify an older recording.
+        if any(known_request(rid) for rid in original_ids - spoken_ids):
+            if any(known_request(rid) for rid in spoken_ids - original_ids):
+                raise BudgetError('Two saved narration plans need review before purchasing more audio.')
+            sentences, sections = original_sentences, original_sections
+    for sentence in sentences:
+        alignment.normalize(sentence['text'], language)  # check unsupported forms before purchasing
     legacy=[identity(text,voice,language,rate,verbatim=False) for _,_,text in sections]
-    use_legacy=[rid in declared or bool(ledger.part(rid)) or ledger.request_state(rid) is not None for rid in legacy]
+    use_legacy=[known_request(rid) for rid in legacy]
     ids = [legacy[i] if use_legacy[i] else identity(text, voice, language, rate) for i,(_,_,text) in enumerate(sections)]
     key = hashlib.sha256(json.dumps([VERSION, passage['passage_sha256'], purpose, ids,
                                     alignment.VERSION, [a.get('start_sentence') for a in passage.get('activities', [])]]).encode()).hexdigest()
@@ -185,27 +291,89 @@ def _generate(ctx, topic, passage, voice, rate, language, dry_run, purpose, maxi
                     'parts': len(sections), 'completed_parts': len(sections), 'job_status': manifest.get('job_status','ready'),
                     'fallback_parts':manifest.get('fallback_parts',0),
                     'provider': expressive.PROVIDER, 'model': expressive.MODEL}
-    previous = next((j for j in ledger.jobs() if j['id'] == key), {})
+    previous = jobs.get(key, {})
+    base_ids = ids.copy()
     retries=dict(previous.get('retry_requests') or {})
     for index,rid in retries.items():ids[int(index)]=rid
     repairs = dict(previous.get('repair_requests') or {})
-    if repair_block is not None and str(repair_block) not in repairs:
-        if (not isinstance(repair_block,int) or isinstance(repair_block,bool)
-                or not 0 <= repair_block < len(sections)
-                or previous.get('status') != 'alignment_review'
-                or repair_block != previous.get('completed_parts')
-                or not ledger.part(ids[repair_block])):
+    previous_segments = previous.get('segments') or {}
+    segments, segment_plans = {}, {}
+    for index, (first, count, _) in enumerate(sections):
+        pieces = _recording_pieces(sentences[first:first+count], language)
+        if pieces:
+            requests = [expressive.body(text, voice, language, rate) for text in pieces]
+            for request in requests:
+                request['input'][0]['content'][0]['annotations'][0]['style'] += REPAIR_STYLE
+            signature = json.dumps([base_ids[index], requests], sort_keys=True, ensure_ascii=False)
+            parent = 'voice:block:pieces:' + hashlib.sha256(signature.encode()).hexdigest()
+            segment_plans[index] = (parent, [(f'{parent}:{part}', request) for part, request in enumerate(requests)])
+
+    def spoken_block(index, *, grouped=True, pause_lists=True):
+        first, count, _ = sections[index]
+        text = ' '.join(say_marked_syllables(say_printed_number(sentence['text'], language), language)
+                        for sentence in sentences[first:first+count])
+        return say_grouped_integers(text, language, pause_lists=pause_lists) if grouped else text
+
+    def spoken_request_id(original_id, text):
+        return 'voice:block:spoken:' + hashlib.sha256(
+            json.dumps([original_id, text], ensure_ascii=False).encode()).hexdigest()
+
+    def repair_request(index, *, grouped=True, pause_lists=True):
+        original = sections[index][2]
+        text = spoken_block(index, grouped=grouped, pause_lists=pause_lists)
+        key = ids[index] + REPAIR_STYLE
+        if text != original:
+            key += hashlib.sha256(text.encode()).hexdigest()
+        return 'voice:block:repair:' + hashlib.sha256(key.encode()).hexdigest(), text
+
+    if repair_block is not None:
+        if not isinstance(repair_block, int) or isinstance(repair_block, bool) or not 0 <= repair_block < len(sections):
             raise ValueError('Only the saved block stopped for alignment review can be re-recorded.')
-        repairs[str(repair_block)] = 'voice:block:repair:' + hashlib.sha256(
-            (ids[repair_block]+REPAIR_STYLE).encode()).hexdigest()
+        index = str(repair_block)
+        prior_repair = repairs.get(index)
+        replacement_id, _ = segment_plans.get(repair_block) or repair_request(repair_block)
+        if prior_repair != replacement_id:
+            saved_request = prior_repair or previous.get('request_ids', ids)[repair_block]
+            if (previous.get('status') != 'alignment_review'
+                    or repair_block != previous.get('completed_parts')
+                    or not ledger.part(saved_request)):
+                raise ValueError('Only the saved block stopped for alignment review can be re-recorded.')
+            # An older repair can receive the newly rendered numbers only after
+            # a definite outcome. An identical repair keeps its original ID.
+            if prior_repair and ledger.request_state(prior_repair) != 'completed':
+                raise BudgetError('The earlier replacement charge needs review before this block can be re-recorded.')
+            repairs[index] = replacement_id
     scope_id = previous.get('generation_scope_id')
     scope = ledger.scope_summary(scope_id) if scope_id else None
-    if maximum_usd is not None and not scope_id:
+    if maximum_usd and not scope_id:
         scope_id = 'narration-' + key
         scope = {'maximum_usd': maximum_usd, 'remaining_usd': maximum_usd}
-    requests = [payload(text, voice, language, rate,verbatim=not use_legacy[i]) for i,(_,_,text) in enumerate(sections)]
+    requests = []
+    for index, (_, _, text) in enumerate(sections):
+        explicit = spoken_block(index)
+        original_id = base_ids[index]
+        if (str(index) not in repairs and explicit != text
+                and not ledger.part(original_id) and ledger.request_state(original_id) is None):
+            # Keep the lesson track stable across deployments and give the
+            # corrected purchase its own identity. Never replace a sent block.
+            prior_explicit = spoken_block(index, pause_lists=False)
+            prior_id = spoken_request_id(original_id, prior_explicit)
+            # Preserve earlier purchases even when the new spoken copy adds a pause.
+            if ledger.part(prior_id) or ledger.request_state(prior_id) is not None:
+                explicit = prior_explicit
+            if str(index) not in retries:
+                ids[index] = spoken_request_id(original_id, explicit)
+            text = explicit
+        requests.append(payload(text, voice, language, rate, verbatim=not use_legacy[index]))
     for index,rid in repairs.items():
         index = int(index)
+        new_id, repair_text = repair_request(index)
+        if rid != new_id:
+            new_id, repair_text = repair_request(index, pause_lists=False)
+        if rid != new_id:
+            new_id, repair_text = repair_request(index, grouped=False)
+        if rid == new_id:
+            requests[index] = payload(repair_text, voice, language, rate, verbatim=not use_legacy[index])
         ids[index] = rid
         requests[index]['input'][0]['content'][0]['annotations'][0]['style'] += REPAIR_STYLE
     if retry_missing:
@@ -220,6 +388,17 @@ def _generate(ctx, topic, passage, voice, rate, language, dry_run, purpose, maxi
             retries[str(i)]='voice:block:explicit-retry:'+hashlib.sha256(
                 json.dumps([rid,requests[i],'missing-audio-retry-v1'],sort_keys=True).encode()).hexdigest()
             ids[i]=retries[str(i)]
+    for index, (parent, pieces) in segment_plans.items():
+        if str(index) in previous_segments:
+            if previous['request_ids'][index] != parent or previous_segments[str(index)] != [rid for rid, _ in pieces]:
+                raise BudgetError('The saved narration pieces need review before changing their recording plan.')
+        elif (repairs.get(str(index)) != parent
+                and (str(index) in repairs or str(index) in retries or ledger.part(ids[index])
+                     or ledger.request_state(ids[index]) is not None)):
+            continue
+        ids[index] = parent
+        segments[index] = pieces
+
     saved = [ledger.part(rid) for rid in ids]
     # Recover a definite refusal from older aligned jobs that stopped instead of
     # saving a text-only placeholder. A quota/transport/unknown result is never
@@ -229,19 +408,24 @@ def _generate(ctx, topic, passage, voice, rate, language, dry_run, purpose, maxi
             and ledger.request_state(ids[first_missing])=='rejected'):
         saved[first_missing]={'fallback':True,'reason':previous['error'],'duration':0,'timing':'device'}
     missing = [i for i, part in enumerate(saved) if not part]
-    if any(ledger.request_state(ids[i]) not in (None,'rejected') for i in missing):
+    pending = [(request_id, request) for index in missing
+               for request_id, request in segments.get(index, [(ids[index], requests[index])])
+               if not ledger.part(request_id)]
+    if any(ledger.request_state(request_id) not in (None,'rejected') for request_id, _ in pending):
         raise BudgetError('This audio block was already sent. Its saved outcome needs review; it will not be purchased again.')
     checked = [has_alignment(part, sentences[first:first+count]) for (first, count, _), part in zip(sections, saved)]
     needs_alignment = [i for i, part in enumerate(saved) if part and not part.get('fallback') and not checked[i]]
     budget = ledger.summary(ctx.ai.limits)['categories']['voice']
     remaining = None
     ready = alignment.available(ctx, language)
-    estimated = sum(expressive.maximum_cost(requests[i]) for i in missing) / 1_000_000
+    estimated = sum(expressive.maximum_cost(request) for _, request in pending) / 1_000_000
     enabled = ctx.config.get('tts', {}).get('enabled', False)
     quota_error = None
-    if missing:
+    if pending and maximum_usd == 0:
+        quota_error = 'Some audio is missing. A zero audio budget can only synchronize existing recordings.'
+    elif pending:
         try:
-            ledger.claim_voice_slot(ids[missing[0]], expressive.PROVIDER, expressive.MODEL, dry_run=True)
+            ledger.claim_voice_slot(pending[0][0], expressive.PROVIDER, expressive.MODEL, dry_run=True)
         except BudgetError as exc:
             quota_error = str(exc)
     estimate = {'track_id': key, 'reused': False, 'provider': expressive.PROVIDER, 'model': expressive.MODEL,
@@ -250,17 +434,19 @@ def _generate(ctx, topic, passage, voice, rate, language, dry_run, purpose, maxi
         'characters': sum(len(s['text']) for s in sentences), 'estimated_cost_usd': estimated,
         'remaining_usd': remaining, 'monthly_limit_usd': budget['limit_usd'],
         'job_limit_usd': None, 'tracking_only': True,
-        'allowed': not quota_error and ready and (not missing or enabled),
+        'allowed': not quota_error and ready and (not pending or enabled),
         'job_status': 'alignment_review' if needs_alignment else 'partial' if any(saved) else 'waiting',
         'alignment': 'local', 'reason': quota_error or (None if ready else 'Install the local narrator alignment models first.')}
     if dry_run:
         return {**estimate, 'dry_run': True}
+    if pending and maximum_usd == 0:
+        raise BudgetError(quota_error)
     if not ready:
         raise alignment.AlignmentError(estimate['reason'])
     alignment.validate_script(ctx, sentences, language)
-    if missing and not enabled:
+    if pending and not enabled:
         raise BudgetError('Google voice generation is paused. Saved recordings remain available.')
-    if missing and not ctx.ai.key('google'):
+    if pending and not ctx.ai.key('google'):
         raise ValueError('The Google API key is missing on the home server')
     # Rebatching must not bypass an unresolved earlier purchase of this script.
     _, legacy_attempts = expressive.older_recordings(ctx, voice, language, rate)
@@ -274,6 +460,8 @@ def _generate(ctx, topic, passage, voice, rate, language, dry_run, purpose, maxi
     job = {'topic_id': topic['id'], 'purpose': purpose, 'provider': expressive.PROVIDER, 'model': expressive.MODEL,
         'passage_sha256': passage['passage_sha256'], 'voice': voice, 'rate': rate, 'status': 'running',
         'parts': len(sections), 'completed_parts': estimate['completed_parts'], 'request_ids': ids,
+        'base_request_ids': base_ids,
+        'segments': {str(index): [rid for rid, _ in pieces] for index, pieces in segments.items()},
         'generation_scope_id': scope_id, 'strategy': VERSION, 'error': None,
         'repair_requests':repairs,'retry_requests':retries,
         'blocks': [{'first': first, 'count': count, 'request_id': rid} for (first, count, _), rid in zip(sections, ids)]}
@@ -286,39 +474,20 @@ def _generate(ctx, topic, passage, voice, rate, language, dry_run, purpose, maxi
                 if ledger.part(rid) is None:ledger.save_part(rid,part)
                 continue
             if part is None:
-                state = ledger.request_state(rid)
-                if state not in (None, 'rejected'):
-                    raise BudgetError('This audio block was already sent. Its saved outcome needs review; it will not be purchased again.')
-                # Wait before marking a purchase sent: restarting while queued
-                # must not turn a request that never left the server uncertain.
-                _provider_slot(ledger, rid)
-                ledger.reserve(rid, 'voice', expressive.maximum_cost(request), ctx.ai.limits,
-                    provider=expressive.PROVIDER, model=expressive.MODEL, operation='narration', scope_id=scope_id)
-                try:
-                    result = ctx.ai._post('https://generativelanguage.googleapis.com/v1beta/interactions',
-                        {'x-goog-api-key': ctx.ai.key('google')}, request, rid)
-                except ContentRejectedError as exc:
-                    part={'fallback':True,'reason':str(exc),'duration':0,'timing':'device'}
-                    ledger.save_part(rid,part);saved[i]=part
-                    continue
-                usage = result.get('usage') or {}
-                inp, out = usage.get('total_input_tokens'), usage.get('total_output_tokens')
-                if isinstance(inp, int) and isinstance(out, int) and min(inp, out) >= 0:
-                    ledger.settle(rid, token_cost(inp, out, *expressive.rates()), usage)
+                if i not in segments:
+                    part = _record(ctx, folder, rid, request, scope_id)
                 else:
-                    ledger.mark(rid, 'uncertain')
-                output = result.get('output_audio') or next((c for step in result.get('steps', [])
-                    if step.get('type') == 'model_output' for c in step.get('content', []) if c.get('type') == 'audio'), None)
-                if result.get('status') != 'completed' or not output or output.get('mime_type', 'audio/wav') != 'audio/wav':
-                    raise alignment.AlignmentError('The paid voice reply was incomplete; no new recording will be purchased automatically.')
-                data = base64.b64decode(output['data'], validate=True)
-                _, duration = alignment._wav(data)
-                with ctx.store.transaction(kind='tutor.narrator_raw_block') as tx:
-                    path, sha = tx.add_blob(data, folder, f"block-{hashlib.sha256(rid.encode()).hexdigest()[:24]}.wav", 'audio/wav')
-                part = {'path': path, 'sha256': sha, 'duration': duration, 'timing': 'alignment_pending',
-                        'script_sha256': hashlib.sha256(sections[i][2].encode()).hexdigest()}
-                ledger.save_part(rid, part)  # raw audio survives failed alignment and restart
+                    recordings = []
+                    for piece_id, piece_request in segments[i]:
+                        piece = ledger.part(piece_id) or _record(ctx, folder, piece_id, piece_request, scope_id)
+                        if piece.get('fallback'):
+                            raise alignment.AlignmentError('The provider declined a narration piece needed for this block.')
+                        recordings.append(ctx.file_bytes(piece['path'], piece['sha256']))
+                    data, duration = _join_recordings(recordings)
+                    part = _save_raw(ctx, folder, rid, data, duration, sections[i][2])
                 saved[i] = part
+            if part.get('fallback'):
+                continue
             if not has_alignment(part, sentences[first:first+count]):
                 job.update(status='aligning', error=None)
                 ledger.save_job(key, job)

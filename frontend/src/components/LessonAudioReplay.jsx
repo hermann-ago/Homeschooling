@@ -3,6 +3,7 @@ import { Pause, Play } from 'lucide-react';
 import ReadAlong from './ReadAlong';
 import { Button } from '../ui';
 import { pauseNarration } from '../utils/narration';
+import { defaultNarrationTrack } from '../utils/narrationSettings';
 import SessionNarrationControls from './activities/SessionNarrationControls';
 
 /** Listening has its own position; it never opens or changes a student activity. */
@@ -15,7 +16,8 @@ export default function LessonAudioReplay({ guide, language, onClose, onPassageM
   const [playRequest, setPlayRequest] = useState(0);
   const [transport, setTransport] = useState(null);
   const tracks=(guide.audio||[]).filter(t=>['ready','legacy'].includes(t.status));
-  const [source,setSource]=useState(()=>tracks.find(t=>t.preferred&&t.synchronized)?.track_id||tracks.find(t=>t.synchronized)?.track_id||tracks[0]?.track_id||'device');
+  const [chosenSource,setSource]=useState('');
+  const source=tracks.find(track=>track.track_id===chosenSource)?.track_id || defaultNarrationTrack(tracks)?.track_id || '';
   const [speed,setSpeed]=useState(1);
   const steps=(guide.activities||[]).filter(a=>Number.isInteger(a.start_sentence)&&Number.isInteger(a.end_sentence)&&a.end_sentence>=a.start_sentence);
   const current=steps[step]||{start_sentence:0,end_sentence:guide.sentences.length-1};

@@ -6,10 +6,9 @@ import VoiceBuilder from './VoiceBuilder';
 export default function LessonVoiceStatus({ guide, learner, topic, session, onChanged, closed, compact = false }) {
   const [retrying, setRetrying] = useState(false);
   const tracks=(guide?.audio || []).filter(t=>t.synchronized && t.status==='ready');
-  const preferred=tracks.find(t=>t.preferred && !t.fallback_parts);
+  const complete=tracks.find(t=>t.preferred && !t.fallback_parts) || tracks.find(t=>!t.fallback_parts);
   const pending=guide?.voice_preparation;
-  const job=preferred && pending?.provider!==preferred.provider
-    ? {provider:preferred.provider,status:'ready'} : pending;
+  const job=complete ? {provider:complete.provider,status:'ready'} : pending;
   const provider=job?.provider || tracks[0]?.provider;
   const voice=provider?.startsWith('google') ? 'Google voice' : provider==='elevenlabs' ? 'ElevenLabs voice' : provider==='inworld' ? 'Inworld voice' : provider==='kokoro-local' ? 'Lesson voice' : 'Recorded voice';
   const busy=retrying || ['queued','running','aligning'].includes(job?.status);
@@ -27,27 +26,27 @@ export default function LessonVoiceStatus({ guide, learner, topic, session, onCh
   } else if(job?.status==='aligning') {
     title=`Synchronizing ${voice}…`;description='Matching the saved audio to the lesson text and activity pauses. You can keep reading.';
   } else if(job?.status==='running') {
-    title=`Preparing ${voice}…`;description='Working in the background. You can continue with text or Device voice.';
+    title=`Preparing ${voice}…`;description='Working in the background. You can continue reading on screen.';
   } else if(job?.status==='alignment_review') {
-    title=`${voice} paused · synchronization needs attention`;description='The saved audio is kept, but its timing is not ready for playback. You can continue with Device voice.';
+    title=`${voice} paused · synchronization needs attention`;description='The saved audio is kept, but its timing is not ready for playback. You can continue reading on screen.';
   } else if(noAudio) {
     title=`${voice} declined · no audio saved`;
     description='Google declined every requested audio block. There is no Google recording for this lesson. Your script remains available to read.';
   } else if(paused) {
     title=`${voice} preparation paused`;
     description=/429|quota|rate limit|daily request allowance/i.test(job?.error || '')
-      ? 'The voice provider’s request limit was reached. Saved audio is kept; you can use Device voice.'
-      : 'Your lesson and any saved audio are kept. You can continue with text or Device voice.';
+      ? 'The voice provider’s request limit was reached. Saved audio is kept.'
+      : 'Your lesson and any saved audio are kept. You can continue reading on screen.';
   } else if(ready) {
     title=`${voice} ready`;
-    if(job?.status==='ready_with_fallback' || !preferred && tracks.some(t=>t.fallback_parts>0)) {
+    if(job?.status==='ready_with_fallback' || !complete && tracks.some(t=>t.fallback_parts>0)) {
       title=`${voice} · some passages text-only`;
       description=job?.missing_retry_used
         ? 'Google declined one or more sections again. Working recordings are saved; those sections remain text-only.'
-        : 'Saved recordings are available. Passages Google declined stay text-only; you can choose Device voice for those passages.';
+        : 'Saved recordings are available. Passages Google declined stay text-only.';
     }
   } else {
-    title='Recorded lesson voice has not started';description='You can continue with text or Device voice.';
+    title='Recorded lesson voice has not started';description='You can continue reading on screen.';
   }
   const count=Number.isInteger(job?.parts) && job.parts>0;
   const progress=count && !ready ? noAudio ? `0 of ${job.parts} audio blocks recorded` : job.alignment==='local' && Number.isInteger(job.recorded_parts)

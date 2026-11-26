@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Document, Page, pdfjs } from 'react-pdf';
 import { request } from '../api/client';
 import { Button, Dialog } from '../ui';
+import { pdfDocumentOptions } from '../utils/pdfDocumentOptions';
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL('pdfjs-dist/build/pdf.worker.min.mjs', import.meta.url).toString();
 
@@ -32,7 +33,7 @@ export default function OriginalSourcePage({ session, document, page, onClose })
     <div ref={box} className="w-full min-w-0">
       {problem && <p role="alert">{problem}</p>}
       {!file && !problem && <p role="status">Loading original page…</p>}
-      {file && <Document file={file} onLoadError={() => setProblem('The PDF could not be displayed. You can download this checked page below.')} loading={<p role="status">Opening original PDF…</p>}>
+      {file && <Document file={file} options={pdfDocumentOptions} onLoadError={() => setProblem('The PDF could not be displayed. You can download this checked page below.')} loading={<p role="status">Opening original PDF…</p>}>
         <Page pageNumber={1} width={width} renderTextLayer={false} renderAnnotationLayer={false}
           loading={<p role="status">Rendering original page…</p>} onRenderError={() => setProblem('The PDF could not be rendered. You can download this checked page below.')} />
       </Document>}

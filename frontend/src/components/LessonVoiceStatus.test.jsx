@@ -61,13 +61,13 @@ it('keeps background preparation and synchronization distinct, then shows ready'
   expect(screen.queryByText(/Working in the background/)).toBeNull();
 });
 
-it('shows a paused timing review independently of device-voice playback',()=>{
+it('shows a paused timing review when no complete recording exists',()=>{
   render(<LessonVoiceStatus guide={{audio:[],voice_preparation:{provider:'google-gemini',status:'alignment_review',
     error:'Sentence 21 has uncertain acoustic alignment.',parts:3,completed_parts:0,recorded_parts:1,alignment:'local'}}}/>);
   expect(screen.getByRole('status',{name:'Lesson voice preparation'})).toBeTruthy();
   expect(screen.getByText('Google voice paused · synchronization needs attention')).toBeTruthy();
   expect(screen.getByText(/saved audio is kept/)).toBeTruthy();
-  expect(screen.getByText(/continue with Device voice/)).toBeTruthy();
+  expect(screen.getByText(/continue reading on screen/)).toBeTruthy();
 });
 
 it('does not claim background work has started when no job exists',()=>{
@@ -81,4 +81,13 @@ it('offers retry directly in the paused notice for an open lesson',()=>{
   expect(screen.getByRole('button',{name:'Retry Google voice'})).toBeTruthy();
   rerender(<LessonVoiceStatus {...props} closed/>);
   expect(screen.queryByRole('button',{name:'Retry Google voice'})).toBeNull();
+});
+
+it('reports the complete Google recording while an older Inworld job is paused', () => {
+  render(<LessonVoiceStatus guide={{
+    audio: [{ track_id: 'google', provider: 'google-gemini', status: 'ready', synchronized: true }],
+    voice_preparation: { provider: 'inworld', status: 'paused', error: 'Inworld returned 402' },
+  }} />);
+  expect(screen.getByText('Google voice ready')).toBeTruthy();
+  expect(screen.queryByText(/Inworld returned 402/)).toBeNull();
 });

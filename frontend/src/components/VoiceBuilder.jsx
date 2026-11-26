@@ -79,11 +79,11 @@ export default function VoiceBuilder({ learner, topic, guide = false, disabled, 
             <Button onClick={() => setEstimate(null)} disabled={busy}>Cancel</Button>
           </div>
           {!allowed && (
-            <p className="text-[13px] text-attention">{estimate.reason || "Check the provider connection and recording status. The device voice still works."}</p>
+            <p className="text-[13px] text-attention">{estimate.reason || "Check the provider connection and recording status."}</p>
           )}
         </>
       )}
-      {!estimate && !busy && !retry && <p className="text-[13px] text-muted">Until then, the device's own voice reads it (choose “Device voice” below).</p>}
+      {!estimate && !busy && !retry && <p className="text-[13px] text-muted">You can read the lesson while a recording is unavailable.</p>}
       {building && <p role="status" className="text-[13px] text-muted">Working in the background; you can continue the lesson. Progress is saved even if you refresh.</p>}
       {error && <p role="alert" className="text-[13px] text-problem">{error}</p>}
     </div>

@@ -52,7 +52,7 @@ def statuses(learner:int, subject:int, topic_ids:list[int]=Query(max_length=200)
 @router.get('/states')
 def lesson_states(topic_ids:list[int]=Query(max_length=400)):
     """Readiness per lesson for the small status dots (done, ready, script, preparing, attention, none)."""
-    return {'states':{str(k):v for k,v in service.lesson_states(context().store,topic_ids).items()}}
+    return {'states':{str(k):v for k,v in service.lesson_states(context(),topic_ids).items()}}
 
 
 @router.post('/estimate')

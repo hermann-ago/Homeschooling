@@ -4,11 +4,14 @@ import hashlib
 import io
 import json
 import math
+import re
 import threading
 import wave
+from contextlib import nullcontext
 
 from services.ai_budget import BudgetError, micros
 from storage import layout
+from .speech_text import say_arithmetic
 from .inworld_voices import MODEL, USD_PER_MILLION as PRICES, model_for, narrator
 
 PROVIDER = 'inworld'
@@ -22,6 +25,8 @@ def characters(text):
 
 
 CLOSED = ".!?:;…\"”’')]»"
+MAX_REQUEST_CHARS = 2000
+SECTION_TARGET_CHARS = 240
 
 
 def spoken(sentences):
@@ -41,13 +46,13 @@ def spoken(sentences):
     return result
 
 
-def blocks(sentences):
+def blocks(sentences, target=MAX_REQUEST_CHARS):
     result, current, first = [], [], 0
     for index, sentence in enumerate(sentences):
         text = sentence['text']
-        if not text.strip() or characters(text) > 2000:
+        if not text.strip() or characters(text) > MAX_REQUEST_CHARS:
             raise ValueError('Split empty or oversized narration sentences before generating Inworld audio.')
-        if current and characters(' '.join([*current, text])) > 2000:
+        if current and characters(' '.join([*current, text])) > target:
             result.append((first, len(current), ' '.join(current)))
             current, first = [], index
         current.append(text)
@@ -61,24 +66,68 @@ def identity(text, voice, language, rate):
         [VERSION, model_for(language), voice, language, rate, text], ensure_ascii=False).encode()).hexdigest()
 
 
+def character_timing(result):
+    timing = (result.get('timestampInfo') or {}).get('characterAlignment') or {}
+    chars = timing.get('characters') or []
+    starts = timing.get('characterStartTimeSeconds') or []
+    ends = timing.get('characterEndTimeSeconds') or []
+    # Empty markers carry no script character, including at the end of a clip.
+    if len(chars) == len(starts) == len(ends):
+        kept = [(char, start, end) for char, start, end in zip(chars, starts, ends) if char]
+        chars = [char for char, _, _ in kept]
+        starts = [start for _, start, _ in kept]
+        ends = [end for _, _, end in kept]
+    return chars, starts, ends
+
+
+def has_unspoken_tail(timing, text):
+    """Confirm a paid reply timed only a prefix before changing its request."""
+    chars, starts, ends = timing
+    if not chars or not (len(chars) == len(starts) == len(ends)) or ''.join(chars) != text:
+        return False
+    boundary = ends[-1]
+    end = len(chars)
+    while end and starts[end - 1] == ends[end - 1] == boundary:
+        end -= 1
+    return bool(end and len(re.findall(r'\w+', ''.join(chars[end:]))) >= 3)
+
+
+def plan_sections(passage, ledger, voice, language, rate):
+    from .elevenlabs_reuse import sections as activity_sections
+
+    rendered = passage['sentences'].copy()
+    planned = []
+    for first, count, text in activity_sections(passage, blocks):
+        request_id = identity(text, voice, language, rate)
+        state = ledger.request_state(request_id)
+        if ledger.part(request_id) or state not in (None, 'rejected', 'completed'):
+            planned.append((first, count, text))
+            continue
+        if state == 'completed':
+            cached = ledger.result(request_id)
+            if not cached or not has_unspoken_tail(character_timing(json.loads(cached)), text):
+                planned.append((first, count, text))
+                continue
+        stop = first + count
+        for index in range(first, stop):
+            original = rendered[index]
+            speech = say_arithmetic(original['text'], language)
+            if speech != original['text'] and characters(speech) <= MAX_REQUEST_CHARS:
+                rendered[index] = {**original, 'text': speech}
+        planned.extend((first + offset, size, section) for offset, size, section in
+                       blocks(rendered[first:stop], SECTION_TARGET_CHARS))
+    return {**passage, 'sentences': rendered}, planned
+
+
 def recording(ctx, result, sentences, language):
     data = base64.b64decode(result['audioContent'], validate=True)
     with wave.open(io.BytesIO(data)) as wav:
         if (wav.getnchannels(), wav.getsampwidth(), wav.getframerate()) != (1, 2, 24000):
             raise ValueError('Inworld returned an unsupported WAV format; the paid reply is saved.')
         pcm = wav.readframes(wav.getnframes())
-    timing = (result.get('timestampInfo') or {}).get('characterAlignment') or {}
-    chars, starts, ends = (timing.get(k, []) for k in
-        ('characters', 'characterStartTimeSeconds', 'characterEndTimeSeconds'))
-    # Flash may include empty timing markers between synthesis chunks as well
-    # as at the WAV tail. They carry no script character. Remove those entries
-    # together, retaining the provider's original times for every real character.
-    # Never repair mismatched arrays or interpolate timestamps.
-    if len(chars) == len(starts) == len(ends):
-        kept = [(c, start, end) for c, start, end in zip(chars, starts, ends) if c != '']
-        chars = [c for c, _, _ in kept]
-        starts = [start for _, start, _ in kept]
-        ends = [end for _, _, end in kept]
+    chars, starts, ends = character_timing(result)
+    if has_unspoken_tail((chars, starts, ends), ' '.join(sentence['text'] for sentence in sentences)):
+        raise ValueError('Inworld cut off the end of this recording. The paid response was kept.')
     canonical = {'audio_base64': base64.b64encode(pcm).decode(), 'alignment': {
         'characters': chars,
         'character_start_times_seconds': starts,
@@ -96,21 +145,18 @@ def recording(ctx, result, sentences, language):
 
 def generate(ctx, topic, passage, *, voice=None, rate=.9, language='en-US', dry_run=False,
              purpose='lesson', maximum_usd=None):
-    from .elevenlabs_reuse import sections as activity_sections
     passage = {**passage, 'sentences': spoken(passage['sentences'])}
     subject = ctx.store.get('subjects', topic['subject_id'])
     voice = voice or narrator(ctx, language, subject['child_id'])
     if language not in ('en-US', 'pt-BR') or not math.isfinite(rate) or not .5 <= rate <= 1.5:
         raise ValueError('Choose English or Brazilian Portuguese and a voice speed between 0.5 and 1.5.')
-    sections = activity_sections(passage, blocks)
-    if not sections:
-        raise ValueError('This lesson has no text to narrate.')
-    ids = [identity(text, voice, language, rate) for _, _, text in sections]
-    key = hashlib.sha256(json.dumps([VERSION, passage['passage_sha256'], purpose, ids]).encode()).hexdigest()
-    if dry_run:
-        return _generate(ctx, topic, passage, sections, ids, key, voice, rate, language, True, purpose)
-    with _lock:
-        return _generate(ctx, topic, passage, sections, ids, key, voice, rate, language, False, purpose)
+    with (nullcontext() if dry_run else _lock):
+        spoken_passage, sections = plan_sections(passage, ctx.ai.ledger, voice, language, rate)
+        if not sections:
+            raise ValueError('This lesson has no text to narrate.')
+        ids = [identity(text, voice, language, rate) for _, _, text in sections]
+        key = hashlib.sha256(json.dumps([VERSION, passage['passage_sha256'], purpose, ids]).encode()).hexdigest()
+        return _generate(ctx, topic, spoken_passage, sections, ids, key, voice, rate, language, dry_run, purpose)
 
 
 def _generate(ctx, topic, passage, sections, ids, key, voice, rate, language, dry_run, purpose):

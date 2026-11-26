@@ -5,17 +5,14 @@ import { tutorApi } from '../api/tutor';
 import { onReadFrom, partForSentence, sentenceAt } from '../utils/readAlong';
 import { beginNarration, isNarrating, registerNarrator } from '../utils/narration';
 import { playBookCue } from '../utils/bookCue';
-import { NARRATION_SPEEDS, narrationVoiceLabel } from '../utils/narrationSettings';
-
-const DEVICE = 'device';
+import { defaultNarrationTrack, NARRATION_SPEEDS, narrationVoiceLabel } from '../utils/narrationSettings';
 
 /**
  * Read-along narration. Highlighting follows only real timing information:
- * provider timepoints saved with a track, or the device voice's own
- * per-sentence events. Tracks without verified timings play without
+ * provider timepoints saved with a track. Tracks without verified timings play without
  * highlighting and say so.
  */
-export default function ReadAlong({ passage, tracks, activeIndex, onActiveIndex, disabled, language = 'en-US',
+export default function ReadAlong({ passage, tracks, activeIndex, onActiveIndex, disabled,
   onAction, onReadingEnd, pendingActions = [], renderAction, resumeToken = 0, maxSeekIndex, onPassageModeChange,
   rangeStart = 0, rangeEnd, visibleThrough, savedCursor, onCursorChange, voiceSetup,
   externalControls = false, headless = false, autoPlayRequest = 0, onTransport,
@@ -26,10 +23,10 @@ export default function ReadAlong({ passage, tracks, activeIndex, onActiveIndex,
   const lastSentence = Math.min(rangeEnd ?? sentences.length - 1, sentences.length - 1);
   const resumableCursor = savedCursor && Number.isInteger(savedCursor.sentence_index) &&
     savedCursor.sentence_index >= rangeStart && savedCursor.sentence_index <= lastSentence ? savedCursor : null;
-  const usable = (tracks || []).filter((t) => t.status === 'ready' || t.status === 'legacy');
-  const [source, setSource] = useState(() => selectedSource || (resumableCursor?.track_id === DEVICE || usable.some((t) => t.track_id === resumableCursor?.track_id) ? resumableCursor.track_id : null) || usable.find((t) => t.preferred && t.synchronized)?.track_id || usable.find((t) => t.synchronized)?.track_id || usable[0]?.track_id || DEVICE);
-  const narratorChosen = useRef(Boolean(resumableCursor && (resumableCursor.track_id !== DEVICE || usable.length > 0)));
-  const playbackStarted = useRef(false);
+  const usable = (tracks || []).filter((track) => track.provider !== 'device' && ['ready', 'legacy'].includes(track.status));
+  const [chosenSource, setSource] = useState(resumableCursor?.track_id);
+  const source = usable.find((track) => track.track_id === (selectedSource ?? chosenSource))?.track_id
+    || defaultNarrationTrack(usable)?.track_id || '';
   const [manifest, setManifest] = useState(null);
   const [partIndex, setPartIndex] = useState(0);
   const [partUrl, setPartUrl] = useState(null);
@@ -39,15 +36,7 @@ export default function ReadAlong({ passage, tracks, activeIndex, onActiveIndex,
   // The book's own words are followed on the highlighted page; the panel keeps the teacher's.
   const [showBookText, setShowBookText] = useState(false);
   const followBook = bookOnPage && !showBookText;
-  const preferredSource = usable.find((t) => t.preferred && t.synchronized)?.track_id;
-  useEffect(() => {
-    if (playing) playbackStarted.current = true;
-    if (!selectedSource && preferredSource && !narratorChosen.current && !playbackStarted.current) setSource(preferredSource);
-  }, [preferredSource, playing, selectedSource]);
   const [speed, setSpeed] = useState(selectedSpeed ?? 1);
-  useEffect(() => {
-    if (selectedSource && selectedSource !== source) { narratorChosen.current = true; setSource(selectedSource); }
-  }, [selectedSource, source]);
   useEffect(() => { if (NARRATION_SPEEDS.includes(selectedSpeed)) setSpeed(selectedSpeed); }, [selectedSpeed]);
   const [error, setError] = useState('');
   const reportPlaybackError = useCallback((e) => {
@@ -62,7 +51,6 @@ export default function ReadAlong({ passage, tracks, activeIndex, onActiveIndex,
   latestAutoplay.current = autoPlayRequest;
   const listRef = useRef(null);
   const pendingSeek = useRef(null);
-  const speechIndex = useRef(0);
   const narratorId = useRef(Symbol('read-along'));
   const cursorCallback = useRef(onCursorChange);
   const cursorRef = useRef(resumableCursor);
@@ -82,36 +70,27 @@ export default function ReadAlong({ passage, tracks, activeIndex, onActiveIndex,
   useEffect(() => {
     if (stoppedAction && !pendingActions.includes(stoppedAction)) setStoppedAction(null);
   }, [pendingActions, stoppedAction]);
-  const synchronized = source === DEVICE || Boolean(track?.synchronized);
-  const passageMode = source !== DEVICE && manifest?.timing === 'passage' && !manifest?.tracks?.[partIndex]?.fallback;
+  const synchronized = Boolean(track?.synchronized);
+  const passageMode = manifest?.timing === 'passage' && !manifest?.tracks?.[partIndex]?.fallback;
   useEffect(() => {
     onPassageModeChange?.(passageMode);
     return () => onPassageModeChange?.(false);
   }, [passageMode, onPassageModeChange]);
 
-  const stopSpeech = useCallback(() => {
-    speechIndex.current = -1;
-    if (isNarrating(narratorId.current)) window.speechSynthesis?.cancel();
-  }, []);
   useEffect(() => registerNarrator(narratorId.current, () => {
     autoplayed.current = latestAutoplay.current;
     if (pendingSeek.current) pendingSeek.current.play = false;
     audioRef.current?.pause();
-    stopSpeech();
     setPlaying(false);
     if (cursorRef.current) cursorCallback.current?.(cursorRef.current);
-  }), [stopSpeech]);
+  }), []);
   const stopAtAction = useCallback((actionId, index) => {
     audioRef.current?.pause();
-    speechIndex.current = -1;
-    stopSpeech();
     setPlaying(false);
     setStoppedAction(actionId);
     onActiveIndex(index - 1);
     onAction?.(actionId, index);
-  }, [onAction, onActiveIndex, stopSpeech]);
-
-  useEffect(() => () => stopSpeech(), [stopSpeech]);
+  }, [onAction, onActiveIndex]);
 
   // Keep the sentence being read in view, so a child can follow without scrolling.
   useEffect(() => {
@@ -127,10 +106,9 @@ export default function ReadAlong({ passage, tracks, activeIndex, onActiveIndex,
     restoredCursor.current = false;
     awaitedPart.current = null;
     setPlaying(false);
-    stopSpeech();
-    if (source !== DEVICE) tutorApi.audioManifest(source).then((next) => { if (active) setManifest(next); }).catch((e) => { if (active) setError(e.message); });
+    if (source) tutorApi.audioManifest(source).then((next) => { if (active) setManifest(next); }).catch((e) => { if (active) setError(e.message); });
     return () => { active = false; };
-  }, [source, stopSpeech, fallbackParts]);
+  }, [source, fallbackParts]);
 
   useEffect(() => {
     if (!manifest || restoredCursor.current) return;
@@ -172,14 +150,13 @@ export default function ReadAlong({ passage, tracks, activeIndex, onActiveIndex,
   useEffect(() => {
     if (disabled) {
       audioRef.current?.pause();
-      stopSpeech();
-      setPlaying(false);
+        setPlaying(false);
     }
-  }, [disabled, stopSpeech]);
+  }, [disabled]);
 
   const parts = manifest?.tracks || [];
   // A legacy passage with no sentence timings cannot stop truthfully inside
-  // its audio. Refuse to play across a pending activity; offer device voice.
+  // its audio. Refuse to play across a pending activity.
   const unsafePassages = synchronized && manifest?.timing === 'passage' && parts.some((part) => {
     if (part.fallback) return false;
     const end = part.startSentence + part.sentenceCount - 1;
@@ -191,74 +168,25 @@ export default function ReadAlong({ passage, tracks, activeIndex, onActiveIndex,
   const held = disabled || Boolean(stoppedAction && pendingActions.includes(stoppedAction));
   const activePart = passageMode ? parts.find((p) => activeIndex !== null && activeIndex >= p.startSentence && activeIndex < p.startSentence + p.sentenceCount) : null;
 
-  const speakRef = useRef(null);
   const resumeRef = useRef(null);
   const endRef = useRef(onReadingEnd);
   useEffect(() => { endRef.current = onReadingEnd; }, [onReadingEnd]);
-  const speakFrom = useCallback((index) => speakRef.current?.(index), []);
   const finishRange = useCallback(() => {
     audioRef.current?.pause();
-    stopSpeech();
     setPlaying(false);
     setEnded(true);
     if (!rangeEnded.current) { rangeEnded.current = true; endRef.current?.(); }
-  }, [stopSpeech]);
+  }, []);
   useEffect(() => {
-    speakRef.current = (index) => {
-      stopSpeech();
-      if (!window.speechSynthesis || index > lastSentence) {
-        setPlaying(false);
-        if (index > lastSentence) finishRange();
-        return;
-      }
-      index = Math.max(rangeStart, index);
-      speechIndex.current = index;
-      const utterance = new SpeechSynthesisUtterance(sentences[index].text);
-      utterance.rate = speed;
-      utterance.lang = language;
-      const voices = window.speechSynthesis.getVoices?.() || [];
-      utterance.voice = voices.find((v) => v.lang.toLowerCase() === language.toLowerCase()) || voices.find((v) => v.lang.slice(0, 2) === language.slice(0, 2)) || null;
-      utterance.onstart = () => {
-        setEnded(false);
-        onActiveIndex(index);
-        reportCursor({ track_id: source, part_index: source === DEVICE ? 0 : partIndex, offset_seconds: 0, sentence_index: index });
-      }; // the device reports when this sentence starts
-      utterance.onend = () => {
-        if (speechIndex.current !== index) return;
-        const actionId = sentences[index].pause_after;
-        if (onAction && actionId && pendingActions.includes(actionId)) {
-          stopAtAction(actionId, index + 1);
-        } else if (index >= lastSentence) finishRange();
-        else if (source !== DEVICE && parts[partIndex]?.fallback && index + 1 >= parts[partIndex].startSentence + parts[partIndex].sentenceCount) {
-          if (partIndex + 1 < parts.length) {
-            pendingSeek.current = { time: 0, play: true };
-            setPlaying(true); setPartIndex(partIndex + 1);
-          }
-          else { setPlaying(false); setEnded(true); endRef.current?.(); }
-        } else speakRef.current?.(index + 1);
-      };
-      utterance.onerror = () => setPlaying(false);
-      window.speechSynthesis.speak(utterance);
-      setPlaying(true);
-    };
-  }, [language, onActiveIndex, sentences, speed, stopSpeech, onAction, pendingActions, source, manifest, partIndex, stopAtAction, rangeStart, lastSentence, finishRange, reportCursor]);
-
-  useEffect(() => {
-    const part = manifest?.tracks?.[partIndex];
-    if (!part?.fallback || source === DEVICE) return;
-    if (externalControls) {
-      pendingSeek.current = null;
-      setPlaying(false);
-      const saved = cursorRef.current;
-      const index = saved?.track_id === source && saved.part_index === partIndex && saved.sentence_index >= part.startSentence && saved.sentence_index < part.startSentence + part.sentenceCount
-        ? saved.sentence_index : part.startSentence;
-      onActiveIndex(index);
-      reportCursor({ track_id: source, part_index: partIndex, offset_seconds: 0, sentence_index: index });
-      return;
-    }
-    const start = pendingSeek.current;
+    const part = parts[partIndex];
+    if (!part?.fallback) return;
     pendingSeek.current = null;
-    if ((start?.play || playing) && !disabled) speakFrom(part.startSentence);
+    setPlaying(false);
+    const saved = cursorRef.current;
+    const index = saved?.track_id === source && saved.part_index === partIndex && saved.sentence_index >= part.startSentence && saved.sentence_index < part.startSentence + part.sentenceCount
+      ? saved.sentence_index : Math.max(rangeStart, part.startSentence);
+    onActiveIndex(index);
+    reportCursor({ track_id: source, part_index: partIndex, offset_seconds: 0, sentence_index: index });
   }, [manifest, partIndex, source]);
 
   const seekTo = (index, shouldPlay = playing, continued = false) => {
@@ -273,24 +201,23 @@ export default function ReadAlong({ passage, tracks, activeIndex, onActiveIndex,
     rangeEnded.current = false;
     if (shouldPlay) beginNarration(narratorId.current);
     onActiveIndex(index);
-    if (source === DEVICE) {
-      if (shouldPlay) speakFrom(index);
-      return;
-    }
     if (!synchronized || !parts.length) return;
     const target = partForSentence(parts, index);
     if (target < 0) return;
     if (parts[target].fallback) {
       audioRef.current?.pause();
-      if (target !== partIndex) { pendingSeek.current = { time: 0, play: shouldPlay }; setPartIndex(target); }
-      else if (shouldPlay) speakFrom(index);
+      setPlaying(false);
+      setPartUrl(null);
+      pendingSeek.current = null;
+      setPartIndex(target);
+      reportCursor({ track_id: source, part_index: target, offset_seconds: 0, sentence_index: index });
       return;
     }
-    stopSpeech();
     const targetPassageMode = parts[target].timing === 'passage' || manifest.timing === 'passage';
     const time = targetPassageMode ? 0 : parts[target].sentenceStarts[index - parts[target].startSentence];
     if (targetPassageMode) onActiveIndex(parts[target].startSentence);
     if (target !== partIndex) {
+      setPartUrl(null);
       pendingSeek.current = { time, play: shouldPlay };
       setPartIndex(target);
     } else if (audioRef.current) {
@@ -301,19 +228,8 @@ export default function ReadAlong({ passage, tracks, activeIndex, onActiveIndex,
 
   const toggle = () => {
     setError('');
-    if (disabled || held || unsafePassages) return;
+    if (disabled || held || unsafePassages || !partUrl || parts[partIndex]?.fallback) return;
     if (!playing) beginNarration(narratorId.current);
-    if (source === DEVICE || parts[partIndex]?.fallback) {
-      if (playing) {
-        speechIndex.current = -1;
-        stopSpeech();
-        setPlaying(false);
-      } else {
-        rangeEnded.current = false;
-        speakFrom(Math.max(rangeStart, activeIndex ?? rangeStart));
-      }
-      return;
-    }
     const audio = audioRef.current;
     if (!audio) return;
     if (audio.paused && !synchronized) audio.play().catch(reportPlaybackError);
@@ -322,12 +238,19 @@ export default function ReadAlong({ passage, tracks, activeIndex, onActiveIndex,
     else audio.pause();
   };
   toggleRef.current = toggle;
-  const recordedPart = source !== DEVICE && Boolean(partUrl) && !parts[partIndex]?.fallback;
-  const unrecordedPart = source !== DEVICE && Boolean(parts[partIndex]?.fallback);
-  const deviceAvailable = (source === DEVICE || unrecordedPart) && Boolean(window.speechSynthesis && typeof SpeechSynthesisUtterance !== 'undefined');
+  const recordedPart = Boolean(source && partUrl && !parts[partIndex]?.fallback);
+  const unrecordedPart = Boolean(parts[partIndex]?.fallback);
+  const nextRecordedPart = unrecordedPart && parts.slice(partIndex + 1).find((part) => !part.fallback && part.startSentence <= lastSentence);
+  const textOnly = !source || unrecordedPart || unsafePassages;
+  const manualActionIndex = textOnly && onAction ? sentences.findIndex((sentence, index) =>
+    index >= (unrecordedPart ? Math.max(rangeStart, parts[partIndex].startSentence) : rangeStart)
+    && index <= lastSentence && (!nextRecordedPart || index < nextRecordedPart.startSentence)
+    && pendingActions.includes(sentence.pause_after)
+  ) : -1;
+  const manualAction = manualActionIndex >= 0 && !held;
   useEffect(() => {
-    onTransport?.({ playing, ended, recorded: recordedPart, unrecorded: unrecordedPart, device: source === DEVICE, error, available: (recordedPart || deviceAvailable) && !held && !unsafePassages, toggle: () => toggleRef.current?.(), replay: () => replayRef.current?.() });
-  }, [onTransport, playing, ended, recordedPart, unrecordedPart, source, deviceAvailable, held, unsafePassages, error]);
+    onTransport?.({ playing, ended, recorded: recordedPart, unrecorded: !source || unrecordedPart, error, available: recordedPart && !held && !unsafePassages, toggle: () => toggleRef.current?.(), replay: () => replayRef.current?.() });
+  }, [onTransport, playing, ended, recordedPart, unrecordedPart, source, held, unsafePassages, error]);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => {
@@ -392,21 +315,21 @@ export default function ReadAlong({ passage, tracks, activeIndex, onActiveIndex,
     <div className="flex flex-col" style={headless ? { display: 'none' } : undefined}>
       {!settingsInHeader && <div className="p-4 border-b border-line flex flex-col gap-3">
         <div className="flex items-center gap-3">
-          {!externalControls && <button type="button" onClick={toggle} disabled={held || unsafePassages} aria-label={playing ? 'Pause' : 'Play'}
+          {!externalControls && <button type="button" onClick={toggle} disabled={held || unsafePassages || !recordedPart} aria-label={playing ? 'Pause' : 'Play'}
             className="w-14 h-14 shrink-0 rounded-full bg-action text-white grid place-items-center hover:bg-action-hover disabled:opacity-40">
             {playing ? <Pause className="w-6 h-6" fill="currentColor" /> : <Play className="w-6 h-6 translate-x-px" fill="currentColor" />}
           </button>}
-          <button type="button" onClick={replay} disabled={held || unsafePassages} aria-label={passageMode ? 'Replay passage' : 'Replay sentence'} title={passageMode ? 'Replay passage' : 'Replay sentence'}
+          <button type="button" onClick={replay} disabled={held || unsafePassages || !recordedPart} aria-label={passageMode ? 'Replay passage' : 'Replay sentence'} title={passageMode ? 'Replay passage' : 'Replay sentence'}
             className="w-11 h-11 shrink-0 rounded-xl border border-line bg-surface grid place-items-center hover:bg-paper disabled:opacity-40">
             <RotateCcw className="w-5 h-5" />
           </button>
           <label className="flex-1 min-w-0 flex flex-col gap-0.5 text-xs font-semibold text-muted">Voice
-            <select value={source} onChange={(e) => { narratorChosen.current = true; setSource(e.target.value); }}
+            <select value={source} disabled={!usable.length} onChange={(e) => setSource(e.target.value)}
               className="h-9 px-2 rounded-lg border border-line bg-surface text-sm font-normal text-ink w-full">
               {usable.map((t) => (
                 <option key={t.track_id} value={t.track_id}>{narrationVoiceLabel(t, externalControls)}</option>
               ))}
-              <option value={DEVICE}>Device voice</option>
+              {!usable.length && <option value="">No recording yet</option>}
             </select>
           </label>
         </div>
@@ -419,21 +342,23 @@ export default function ReadAlong({ passage, tracks, activeIndex, onActiveIndex,
             </button>
           ))}
         </div>
-        {!synchronized && (
+        {source && !synchronized && (
           <p className="text-[13px] text-attention">This recording has no verified timings for this passage, so sentences are not highlighted.</p>
         )}
         {passageMode && <p className="text-[13px] text-muted">The passage being read is highlighted. Saved playback resumes at its last position; replay begins at the passage boundary.</p>}
-        {unsafePassages && <p role="alert" className="text-[13px] text-attention">{externalControls ? 'This recording crosses a step boundary. This step stays text-only.' : 'This older recording crosses a student activity without timing information. Choose Device voice to stop at each question, or prepare a new recording.'}</p>}
+        {unsafePassages && <p role="alert" className="text-[13px] text-attention">{externalControls ? 'This recording crosses a step boundary. This step stays text-only.' : 'This older recording crosses a student activity without timing information. Read the text here or prepare a new recording.'}</p>}
+        {manualAction && <button type="button" className="text-sm font-semibold text-action underline"
+          onClick={() => stopAtAction(sentences[manualActionIndex].pause_after, manualActionIndex + 1)}>Open next activity</button>}
         {stoppedAction && pendingActions.includes(stoppedAction) && !disabled && <button type="button" className="text-sm font-semibold text-action underline" onClick={() => stopAtAction(stoppedAction, sentences.findIndex((s) => s.pause_after === stoppedAction) + 1)}>Open paused activity</button>}
-        {source !== DEVICE && <p className="text-xs text-muted">AI-generated voice · saved recording</p>}
-        {manifest?.fallback_parts > 0 && <p className="text-xs text-attention">{externalControls ? 'Some passages have no saved recording and stay text-only. You can choose Device voice to listen to them.' : 'Some passages use device voice because Google declined them. Their original wording is preserved.'}</p>}
+        {source && <p className="text-xs text-muted">AI-generated voice · saved recording</p>}
+        {manifest?.fallback_parts > 0 && <p className="text-xs text-attention">Some passages have no saved recording and stay text-only.</p>}
         {error && <p className="text-[13px] text-problem">{error}</p>}
         {usable.length === 0 && voiceSetup && <div className="text-xs text-muted">
           <p>This guided lesson has no saved voice recording yet.</p>
           <details className="mt-2"><summary className="cursor-pointer font-semibold text-action">Prepare a recorded voice</summary><div className="mt-2">{voiceSetup}</div></details>
         </div>}
       </div>}
-      {partUrl && source !== DEVICE && (
+      {recordedPart && (
         <audio
           ref={audioRef}
           src={partUrl}
@@ -482,7 +407,7 @@ export default function ReadAlong({ passage, tracks, activeIndex, onActiveIndex,
               // Loading another media source can emit pause before metadata.
               // Preserve continuation independently of that temporary event.
               pendingSeek.current = { time: 0, play: true };
-              setPlaying(true);
+              setPartUrl(null);
               setPartIndex(partIndex + 1);
             } else {
               setPlaying(false);
@@ -496,7 +421,8 @@ export default function ReadAlong({ passage, tracks, activeIndex, onActiveIndex,
         {unrecordedPart && <div role="status" className="sticky top-0 z-10 flex items-start gap-2 rounded-xl border border-attention/30 bg-[#fff7e8] px-3 py-2.5 text-sm">
           <VolumeX aria-hidden="true" size={18} className="mt-0.5 shrink-0 text-attention" />
           <div><p className="font-semibold">No recorded audio for this passage</p>
-            <p className="mt-0.5 text-muted">Read this part yourself, or use device voice.</p></div>
+            <p className="mt-0.5 text-muted">Read this part on screen.</p>
+            {nextRecordedPart && !manualAction && <button type="button" className="mt-1 font-semibold underline" disabled={held} onClick={() => seekTo(nextRecordedPart.startSentence, true)}>Continue to next recording</button>}</div>
         </div>}
         {bookOnPage && runs.some((run) => run.kind === 'book') && <p className="book-follow-note">
           <span>{followBook ? 'Follow the highlighted lines in the book.' : 'The book text is also highlighted on the page.'}</span>

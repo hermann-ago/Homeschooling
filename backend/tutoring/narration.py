@@ -3,6 +3,9 @@ def generate(ctx, topic, passage, *, provider=None, **options):
     selected_provider=provider or ctx.config.get('tts',{}).get('provider','google-gemini')
     if provider is not None and provider not in ('google-gemini','elevenlabs','kokoro-local','inworld'):
         raise ValueError('Choose a supported narration provider')
+    if options.get('maximum_usd') == 0 and (selected_provider != 'google-gemini'
+            or options.get('purpose') == 'feedback' or not ctx.config.get('tts', {}).get('aligned_blocks')):
+        raise ValueError('A zero audio budget requires a guided Google recording with local synchronization.')
     if not options.get('dry_run'):
         from .script_review import require_audio
         require_audio(ctx,passage)

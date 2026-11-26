@@ -9,7 +9,7 @@ import { Button } from '../../ui';
 import { pauseNarration } from '../../utils/narration';
 import { focusLessonControl } from '../../utils/lessonFocus';
 import { nextStepButton, pressable, useSpaceBar } from '../../utils/spaceBar';
-import { NARRATION_SPEEDS } from '../../utils/narrationSettings';
+import { defaultNarrationTrack, NARRATION_SPEEDS } from '../../utils/narrationSettings';
 import ReadAlong from '../ReadAlong';
 import LessonVoiceStatus from '../LessonVoiceStatus';
 import LessonAudioReplay from '../LessonAudioReplay';
@@ -136,8 +136,8 @@ export default function RegistryGuidedLesson({ guide, learner, topic, session, s
     settingsRef.current = next; setSettings(next); writeSaved(settingsKey, next);
   }, [settingsKey]);
   const tracks = (guide.audio || []).filter((track) => track.synchronized && ['ready', 'legacy'].includes(track.status));
-  const selectedSource = settings.source === 'device' || tracks.some((track) => track.track_id === settings.source)
-    ? settings.source : tracks.find((track) => track.preferred)?.track_id || tracks[0]?.track_id || 'device';
+  const selectedSource = tracks.some((track) => track.track_id === settings.source)
+    ? settings.source : defaultNarrationTrack(tracks)?.track_id || '';
   const selectedSpeed = NARRATION_SPEEDS.includes(settings.speed) ? settings.speed : 1;
   const completed = useRef(false);
   const [finished, setFinished] = useState(Boolean(closed));
@@ -245,11 +245,11 @@ export default function RegistryGuidedLesson({ guide, learner, topic, session, s
   // While a step's own voice is coming or speaking, its camera waits so the preview does not cover the words being read.
   // It opens when the voice ends or the child pauses it, and at once when no voice will start by itself.
   const voicePending = (activity) => {
-    if (!activity || !narrationRange(guide, activity)) return false;
+    if (!activity || !selectedSource || !narrationRange(guide, activity)) return false;
     const place = narrationPlace(activity);
     const voice = transport?.place === place ? transport : null;
     if (voice?.playing) return true;
-    if (voice && (voice.ended || voice.error || voice.unrecorded || voice.device) || voiceHeard === place) return false;
+    if (voice && (voice.ended || voice.error || voice.unrecorded) || voiceHeard === place) return false;
     // Not started yet: the recording may still be loading for this step's autoplay.
     return playRequest?.session === sessionId && playRequest.place === place && voiceWaitOver !== playRequest.token;
   };
@@ -259,26 +259,27 @@ export default function RegistryGuidedLesson({ guide, learner, topic, session, s
     const available = Boolean(!busy && range && transport?.place === narrationPlace(activity) && transport.available);
     const playing = available && transport.playing;
     const unrecorded = Boolean(range && transport?.place === narrationPlace(activity) && transport.unrecorded);
-    const preparing = ['queued', 'running', 'aligning'].includes(guide.voice_preparation?.status);
-    const voiceError = guide.voice_preparation?.error;
-    const preparationProgress = Number.isInteger(guide.voice_preparation?.completed_parts) && guide.voice_preparation.parts
-      ? ` · ${guide.voice_preparation.completed_parts} of ${guide.voice_preparation.parts} ${guide.voice_preparation.alignment === 'local' ? 'audio blocks synchronized' : 'passages saved'}` : '';
+    const selectedJob = selectedSource ? null : guide.voice_preparation;
+    const preparing = ['queued', 'running', 'aligning'].includes(selectedJob?.status);
+    const voiceError = selectedJob?.error;
+    const preparationProgress = Number.isInteger(selectedJob?.completed_parts) && selectedJob.parts
+      ? ` · ${selectedJob.completed_parts} of ${selectedJob.parts} ${selectedJob.alignment === 'local' ? 'audio blocks synchronized' : 'passages saved'}` : '';
     const voiceLabel = activity.kind === 'read_source' && ['answered', 'completed'].includes(activity.status) ? 'Reading saved · Continue when you are ready'
       : !range ? 'Text only · No saved narration for this step'
-      : unrecorded ? playing ? 'Device voice · This passage only' : 'This passage has no saved recording. You can listen with device voice or keep reading yourself.'
+      : unrecorded && selectedSource ? 'This passage has no saved recording. Read it on screen.'
       : playing ? 'Reading aloud'
       : available && transport.recorded ? 'Saved lesson voice · Autoplay on next step'
-      : guide.voice_preparation?.status === 'aligning' ? `Synchronizing the saved voice with the lesson…${preparationProgress}`
-      : guide.voice_preparation?.status === 'alignment_review' ? 'The voice is saved. Its synchronization needs review before playback.'
+      : selectedJob?.status === 'aligning' ? `Synchronizing the saved voice with the lesson…${preparationProgress}`
+      : selectedJob?.status === 'alignment_review' ? 'The voice is saved. Its synchronization needs review before playback.'
       : voiceError?.includes('daily request allowance') ? voiceError
       : preparing ? `Preparing the saved lesson voice…${preparationProgress}`
       : voiceError ? voiceError.includes('429') ? 'Google voice paused: quota or rate limit. Try preparing it later.' : 'Voice preparation paused. Your lesson is saved.'
-      : available ? 'Device voice · Play to listen' : 'Text only · No saved narration for this step';
+      : selectedSource && !transport?.error ? 'Loading recorded narration…' : 'Text only · No saved narration for this step';
     // A step without narration shows nothing; routine voice states need no words.
     // A step with a recording still mounts its hidden reader: that reader loads
     // the audio and reports when it is available.
     if (!range && voiceLabel === 'Text only · No saved narration for this step') return null;
-    const routine = ['Reading aloud', 'Saved lesson voice · Autoplay on next step', 'Reading saved · Continue when you are ready', 'Device voice · Play to listen', 'Text only · No saved narration for this step'].includes(voiceLabel);
+    const routine = ['Reading aloud', 'Saved lesson voice · Autoplay on next step', 'Reading saved · Continue when you are ready', 'Text only · No saved narration for this step'].includes(voiceLabel);
     return <div className="tutor-narration-controls">
       {range && activity.kind !== 'read_source' && <ActivityReading key={`${state.session_id}.${narrationPlace(activity)}`} headless
         activity={{ ...activity, start_sentence: range.start, end_sentence: range.end }} state={state} guide={guide}
@@ -286,7 +287,7 @@ export default function RegistryGuidedLesson({ guide, learner, topic, session, s
         selectedSource={selectedSource} selectedSpeed={selectedSpeed}
         onTransport={setTransport} autoPlayRequest={playRequest?.session === state.session_id && playRequest.place === narrationPlace(activity) ? playRequest.token : 0} />}
       <p className={routine ? 'sr-only' : 'text-xs text-muted'}>{voiceLabel}</p>
-      <button type="button" className={unrecorded && !playing ? 'tutor-device-passage-button' : 'tutor-narration-button'} aria-label={playing ? 'Pause narration' : unrecorded ? 'Use device voice for this passage' : 'Play narration'} disabled={!available || state.on_break} onClick={() => transport?.toggle()}>{playing ? <Pause aria-hidden="true" size={20} fill="currentColor" /> : unrecorded ? 'Use device voice' : <Play aria-hidden="true" size={20} fill="currentColor" />}</button>
+      {selectedSource && !unrecorded && <button type="button" className="tutor-narration-button" aria-label={playing ? 'Pause narration' : 'Play narration'} disabled={!available || state.on_break} onClick={() => transport?.toggle()}>{playing ? <Pause aria-hidden="true" size={20} fill="currentColor" /> : <Play aria-hidden="true" size={20} fill="currentColor" />}</button>}
       {range && transport?.replay && <button type="button" className="tutor-icon-button" aria-label="Replay current passage" title="Replay current passage" disabled={!available || state.on_break} onClick={() => transport.replay()}><RotateCcw size={17} aria-hidden="true" /></button>}
     </div>;
   };

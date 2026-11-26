@@ -164,17 +164,18 @@ it('keeps voice and speed for later steps and restores the session settings afte
   const state = { session_id: 's1', revision: 1, playback: {}, active_activity: activity };
   mocks.readingFixture = { activity, state };
   const props = { session: 's1', guide: { ...guide, audio: [{ track_id: 'google', provider: 'google-gemini', voice: 'Achird', synchronized: true, status: 'ready', preferred: true }] } };
+  props.guide.audio.push({ track_id: 'saved-inworld', provider: 'inworld', voice: 'Zoe', synchronized: true, status: 'ready' });
   const first = show(props);
   expect(screen.getByLabelText('Session voice').value).toBe('google');
   fireEvent.change(screen.getByLabelText('Session reading speed'), { target: { value: '1.3' } });
-  fireEvent.change(screen.getByLabelText('Session voice'), { target: { value: 'device' } });
-  expect(mocks.readingProps).toMatchObject({ settingsInHeader: true, selectedSource: 'device', selectedSpeed: 1.3 });
+  fireEvent.change(screen.getByLabelText('Session voice'), { target: { value: 'saved-inworld' } });
+  expect(mocks.readingProps).toMatchObject({ settingsInHeader: true, selectedSource: 'saved-inworld', selectedSpeed: 1.3 });
   mocks.readingFixture = { activity: { ...activity, id: 'read-2' }, state };
   act(() => mocks.activityProps.onContinue({ ...state, active_activity: mocks.readingFixture.activity }));
-  expect(mocks.readingProps).toMatchObject({ selectedSource: 'device', selectedSpeed: 1.3 });
+  expect(mocks.readingProps).toMatchObject({ selectedSource: 'saved-inworld', selectedSpeed: 1.3 });
   first.unmount(); show(props);
   expect(screen.getByLabelText('Session reading speed').value).toBe('1.3');
-  expect(screen.getByLabelText('Session voice').value).toBe('device');
+  expect(screen.getByLabelText('Session voice').value).toBe('saved-inworld');
   expect(mocks.event).not.toHaveBeenCalled();
 });
 
@@ -182,7 +183,7 @@ it('puts the active transport in the footer and requests autoplay only on explic
   const activity = { id: 'read-1', kind: 'read_source', status: 'pending', start_sentence: 1, end_sentence: 2, interaction: { id: 'reading', sequence: 1 } };
   const state = { session_id: 's1', revision: 1, playback: {}, active_activity: activity };
   mocks.readingFixture = { activity, state };
-  show({ session: 's1', guide: { ...guide, activities: [activity] } });
+  show({ session: 's1', guide: { ...guide, activities: [activity], audio: [{ track_id: 'google', provider: 'google-gemini', voice: 'Achird', synchronized: true, status: 'ready' }] } });
   expect(mocks.readingProps.externalControls).toBe(true);
   expect(mocks.readingProps.autoPlayRequest).toBe(0);
   const toggle = vi.fn();
@@ -203,7 +204,7 @@ it('does not restore a cursor from the previous reading step into a later source
   expect(mocks.readingProps.savedCursor?.sentence_index ?? 2).toBeGreaterThanOrEqual(2);
 });
 
-it('explains a missing recorded passage and offers device speech without changing the session narrator or advancing', () => {
+it('explains a missing recorded passage without changing the session narrator or advancing', () => {
   const activity = { id: 'read-1', kind: 'read_source', status: 'pending', start_sentence: 1, end_sentence: 2, interaction: { id: 'reading' } };
   mocks.readingFixture = { activity, state: { session_id: 's1', revision: 1, playback: {}, active_activity: activity } };
   show({ session: 's1', guide: { ...guide, activities: [activity], audio: [{ track_id: 'google', provider: 'google-gemini', voice: 'Achird', synchronized: true, status: 'ready' }] } });
@@ -211,8 +212,8 @@ it('explains a missing recorded passage and offers device speech without changin
   act(() => mocks.readingProps.onTransport({ playing: false, available: true, recorded: false, unrecorded: true, toggle }));
   expect(screen.getByText(/This passage has no saved recording/)).toBeTruthy();
   expect(toggle).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('button', { name: 'Use device voice for this passage' }));
-  expect(toggle).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole('button', { name: /use device voice/i })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Play narration' })).toBeNull();
   expect(screen.getByLabelText('Session voice').value).toBe('google');
   expect(mocks.complete).not.toHaveBeenCalled(); expect(mocks.event).not.toHaveBeenCalled();
 });
@@ -221,7 +222,7 @@ it("keeps a step's camera closed while its voice loads and speaks, and opens it 
   const activity = { id: 'read-1', kind: 'read_source', status: 'pending', start_sentence: 1, end_sentence: 2, interaction: { id: 'reading', sequence: 1 } };
   const state = { session_id: 's1', revision: 1, playback: {}, active_activity: activity };
   mocks.readingFixture = { activity, state };
-  show({ session: 's1', guide: { ...guide, activities: [activity] } });
+  show({ session: 's1', guide: { ...guide, activities: [activity], audio: [{ track_id: 'google', provider: 'google-gemini', voice: 'Achird', synchronized: true, status: 'ready' }] } });
   const pending = () => mocks.activityProps.isVoicePending(activity);
   expect(pending()).toBe(false); // a resumed step with no autoplay coming
   act(() => mocks.activityProps.onContinue(state));
@@ -236,12 +237,12 @@ it("keeps a step's camera closed while its voice loads and speaks, and opens it 
   expect(pending()).toBe(false);
 });
 
-it('does not hold the camera for a device voice that never starts by itself', () => {
+it('does not hold the camera when the lesson has no recording', () => {
   const activity = { id: 'read-1', kind: 'read_source', status: 'pending', start_sentence: 1, end_sentence: 2, interaction: { id: 'reading', sequence: 1 } };
   const state = { session_id: 's1', revision: 1, playback: {}, active_activity: activity };
   mocks.readingFixture = { activity, state };
   show({ session: 's1', guide: { ...guide, activities: [activity] } });
   act(() => mocks.activityProps.onContinue(state));
-  act(() => mocks.readingProps.onTransport({ playing: false, available: true, recorded: false, device: true }));
+  act(() => mocks.readingProps.onTransport({ playing: false, available: false, recorded: false, unrecorded: true }));
   expect(mocks.activityProps.isVoicePending(activity)).toBe(false);
 });

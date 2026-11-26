@@ -26,7 +26,7 @@ from . import audio as audio_mod
 from . import guide as guide_mod
 from . import passages
 from . import skills
-from .automatic_voice import status as voice_preparation_status
+from .automatic_voice import complete_track, status as voice_preparation_status
 
 RESULTS = ("Correct", "Partly correct", "Not yet", "Unanswered", "Unreadable", "Source disputed")
 INDEPENDENCE = ("independent", "with_help", "not_assessed")
@@ -664,6 +664,12 @@ class TutorService:
         if unfinished and unfinished["topic_id"] != topic_id:
             resume_lesson = {"title": self.store.get("topics", unfinished["topic_id"])["title"],
                              "path": self.reader_path(unfinished)}
+        if guide:
+            guide_audio = self.audio_tracks(topic, guide, only=guide["passage_sha256"])
+            recording = complete_track(guide_audio)
+            guide = {**guide, "audio": guide_audio, "voice_preparation": (
+                {"status": "ready", "provider": recording["provider"], "track_id": recording["track_id"]}
+                if recording else voice_preparation_status(self.ctx, guide["guide_id"]))}
         return {"learner": {"child_id": child_id, "name": self.store.get("children", child_id)["name"]},
                 "subject_name": subject["name"], "language": audio_mod.language_of(self.store, subject),
                 "session_id": session_id,
@@ -675,9 +681,7 @@ class TutorService:
                 "reader_state": self.reader_state(session_id) if session_id else "open",
                 "passage": package,
                 "audio": self.audio_tracks(topic, package, exclude=guide["passage_sha256"] if guide else None),
-                "guide": {**guide, "audio": self.audio_tracks(topic, guide, only=guide["passage_sha256"]),
-                          "voice_preparation": voice_preparation_status(self.ctx, guide["guide_id"])}
-                if guide else None,
+                "guide": guide,
                 "warm_up": None if session_id else self.warm_up(topic)}
 
     def warm_up(self, topic: dict) -> dict | None:

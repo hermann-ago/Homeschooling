@@ -70,9 +70,39 @@ def _engine(ctx, language):
     return _engines[root]
 
 
-def normalize(text, language='pt-BR'):
-    # Ordinary whole numbers have an unambiguous spoken form. Expressions need
-    # an explicitly authored spoken form; never guess a mathematical reading.
+def speak_decimals(text, language):
+    """Give ordinary decimals one unambiguous rendering for synthesis and alignment."""
+    separator, point, locale = (',', 'vírgula', 'pt_BR') if language == 'pt-BR' else ('.', 'point', 'en')
+    decimal = rf'(?<![\w.,€£$])([0-9]+){re.escape(separator)}([0-9]+)(?!\w|[.,][0-9])'
+    if not re.search(decimal, text):
+        return text
+    from num2words import num2words
+
+    def spoken(match):
+        whole, digits = match.groups()
+        return ' '.join([num2words(int(whole), lang=locale), point,
+                         *(num2words(int(digit), lang=locale) for digit in digits)])
+
+    return re.sub(decimal, spoken, text)
+
+
+PORTUGUESE_LETTER_NAMES = dict(zip('abcdefghijklmnopqrstuvwxyz', (
+    'a', 'bê', 'cê', 'dê', 'e', 'efe', 'gê', 'agá', 'i', 'jota', 'cá', 'ele', 'eme',
+    'ene', 'o', 'pê', 'ke', 'erre', 'esse', 'tê', 'u', 'vê', 'dáblio', 'xis', 'ípsilon', 'zê',
+)))
+LETTER_LIST = re.compile(r'\b[a-z](?:,\s*[a-z]\b){4,}')
+# The acoustic model also writes these letter names without accents, or with
+# an alternate spelling. Keep both forms available for a spoken letter list.
+PT_LETTER_ACOUSTIC_SPELLINGS = {
+    **PORTUGUESE_LETTER_NAMES, 'a': 'há', 'b': 'be', 'c': 'se', 'd': 'de',
+    'f': 'effe', 'g': 'ge', 'h': 'aga', 'k': 'ka', 'l': 'elle', 's': 'ese',
+    't': 'te', 'v': 've', 'w': 'dablio',
+}
+
+
+def normalize(text, language='pt-BR', *, letter_spellings=PORTUGUESE_LETTER_NAMES):
+    # The aligned narrator renders ordinary decimals before synthesis. Other
+    # expressions still need an explicitly checked spoken form.
     text = unicodedata.normalize('NFC', text).lower().replace('’', "'")
     # Locale-correct grouped integers are not decimal expressions. Keep this
     # normalization acoustic-only: the book and saved script retain their digits.
@@ -90,6 +120,9 @@ def normalize(text, language='pt-BR'):
     if re.search(r'\d', text):
         raise AlignmentError('Use an explicit spoken form for mixed numbers and letters.')
     if language == 'pt-BR':
+        # The recording says the letter names when it reads a printed list.
+        text = LETTER_LIST.sub(lambda group: ' '.join(
+            letter_spellings[letter.strip()] for letter in group[0].split(',')), text)
         # Acoustic spelling of the isolated letter name /ke/. The CTC model
         # decodes a spoken Q as "ke"; sending the glyph alone cannot align a
         # phonics exercise. This affects alignment only, never script/display.
@@ -211,6 +244,18 @@ def align_emissions(logp, times, sentences, vocab, duration, language='pt-BR'):
         previous = token
     hypothesis = ''.join(decoded).lower().replace('|', ' ')
     spoken_forms = []
+    if language == 'pt-BR':
+        alternatives = [
+            normalize(sentence['text'], language, letter_spellings=PT_LETTER_ACOUSTIC_SPELLINGS)
+            if LETTER_LIST.search(sentence['text'].lower()) else text
+            for sentence, text in zip(sentences, texts)
+        ]
+        if alternatives != texts:
+            matcher = difflib.SequenceMatcher(None, ' '.join(texts), hypothesis, autojunk=False)
+            canonical_score = matcher.ratio()
+            matcher.set_seq1(' '.join(alternatives))
+            if matcher.ratio() > canonical_score:
+                texts = alternatives
     if language == 'en-US':
         # A printed year such as 1421 may be spoken as "fourteen twenty-one".
         # Accept only that SAME integer, heard independently at the exact source

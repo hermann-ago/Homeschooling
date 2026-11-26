@@ -138,10 +138,11 @@ it('shows original billing currencies as dated checks alongside the app allowanc
     google: { balance: 25.85, currency: 'BRL', auto_reload: false, checked_at: '2026-10-07T20:00:00Z' },
   } });
   render(<DeviceContext.Provider value={{ host: false }}><AICostSettings /></DeviceContext.Provider>);
-  expect(await screen.findByText('OpenAI: US$7.81 · automatic reload off')).toBeTruthy();
-  expect(screen.getByText('Google: R$25.85 · automatic reload off')).toBeTruthy();
+  expect(await screen.findByText('US$7.81 · automatic reload off')).toBeTruthy();
+  expect(screen.getByText('R$25.85 · automatic reload off')).toBeTruthy();
   expect(screen.getAllByText(/Checked 07\/10\/2026, 17:00:00/)).toHaveLength(2);
-  expect(screen.getByText(/Saved billing-page checks/)).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'Open Google Gemini billing' }).getAttribute('href')).toBe('https://aistudio.google.com/billing');
+  expect(screen.getByRole('link', { name: 'Open Inworld billing' }).getAttribute('href')).toBe('https://platform.inworld.ai/billing');
 });
 
 it('shows tracked costs without app spending controls or permission toggles', async () => {

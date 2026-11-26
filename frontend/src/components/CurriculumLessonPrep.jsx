@@ -5,11 +5,12 @@ import { useQueryClient } from '@tanstack/react-query';
 import { LoaderCircle } from 'lucide-react';
 import { curriculumPrepApi } from '../api/preparation';
 import { currentMode } from '../api/mode';
+import { billingPortals } from '../utils/narrationSettings';
 import { Button, Dialog } from '../ui';
 import { DEFAULT_SCRIPT_CAP_USD, DEFAULT_AUDIO_CAP_USD } from '../utils/preparationLimits';
 import ScriptReview from './ScriptReview';
 import PreparationProgress from './PreparationProgress';
-import { reviewRecovered } from '../utils/preparationStatus';
+import { audioRecovered, reviewRecovered } from '../utils/preparationStatus';
 import { operationId, readSaved, writeSaved } from './activities/durable';
 
 const active = job => ['queued','running'].includes(job?.status);
@@ -25,7 +26,7 @@ export function CurriculumPreparationCells({topic,status,onPrepare}) {
   const audioReady=status?.audio?.status==='ready';
   const audioPartial=status?.audio?.status==='ready_with_fallback';
   const noAudio=audioPartial && status.audio.recorded_parts===0;
-  const paused=status?.job?.status==='paused'&&!reviewRecovered(status);
+  const paused=status?.job?.status==='paused'&&!reviewRecovered(status)&&!audioRecovered(status);
   const narrator = status?.audio?.provider === 'inworld' ? 'Inworld TTS-2' : status?.audio?.provider === 'elevenlabs' ? 'ElevenLabs voice' : 'Google voice';
   const audioLabel=audioBusy ? status?.audio?.status==='aligning'?'Synchronizing…':'Preparing audio…'
     : noAudio?`${narrator} declined · no audio saved`:audioReady?`Ready · ${narrator}`:audioPartial?`${narrator} · some passages text-only`:status?.audio?.status==='missing'?'Not prepared':status?'Needs attention':'Checking…';
@@ -59,6 +60,7 @@ export function CurriculumPreparationDialog({learner,topic,status,target:initial
   const client=useQueryClient();
   const [target,setTarget]=useState(initialTarget);
   const [estimate,setEstimate]=useState(null);
+  const voiceBilling = billingPortals.find(portal => portal.id === (estimate?.audio?.provider === 'google-gemini' ? 'google' : estimate?.audio?.provider));
   const [busy,setBusy]=useState(false);
   const [problem,setProblem]=useState('');
   const [operation,setOperation]=useState(null);
@@ -108,7 +110,7 @@ export function CurriculumPreparationDialog({learner,topic,status,target:initial
       <p className="text-muted">Prepare materials here, without starting a student session. Existing lessons and answers keep their saved version.</p>
       <PreparationProgress status={status}/>
       {!preparing&&<>
-      {status?.job?.error&&!reviewRecovered(status)&&<p className="text-problem" role="note">Last preparation: {status.job.error}</p>}
+      {status?.job?.error&&!reviewRecovered(status)&&!audioRecovered(status)&&<p className="text-problem" role="note">Last preparation: {status.job.error}</p>}
       <label className="flex flex-col gap-1">What to prepare<select aria-label="What to prepare" className="border border-line rounded-lg p-2" disabled={busy} value={target} onChange={e=>{setTarget(e.target.value);reset();}}>
         <option value="both">Guided lesson and voice</option><option value="guide">Guided lesson only</option>
         <option value="audio" disabled={status?.script_status!=='ready'}>Voice only</option>
@@ -130,6 +132,7 @@ export function CurriculumPreparationDialog({learner,topic,status,target:initial
         {estimate.script&&<p>Tutor script: {estimate.script.reused?'Already saved · no new script charge':`up to ${usd(estimate.script.estimated_cost_usd)}`}</p>}
         {estimate.script?.model&&<p className="text-xs text-muted">Script writer: {estimate.script.model}{estimate.script.reasoning_effort?` · ${estimate.script.reasoning_effort} reasoning`:''}</p>}
         {estimate.audio&&<p>Advanced audio: {estimate.audio.estimated_cost_usd==null?'estimated after the guide is saved':estimate.audio.reused?'Already saved · no new audio charge':`up to ${usd(estimate.audio.estimated_cost_usd)}`}</p>}
+        {voiceBilling && estimate.audio.estimated_cost_usd > 0 && <a className="text-sm text-action underline" href={voiceBilling.url} target="_blank" rel="noreferrer">Check {voiceBilling.name} balance</a>}
         {estimate.audio?.reason&&<p className="text-muted">{estimate.audio.reason}</p>}
         {estimate.script?.cached_failure?.replacement_used&&<p className="text-problem">The replacement reply also failed. It is saved for review; another automatic purchase is blocked.</p>}
         {estimate.script?.cached_failure?.code==='provider_refusal'&&<p role="alert" className="text-problem">The script provider declined this source. Repeating the same request will not fix it. Review the material or explicitly select another script provider above.</p>}

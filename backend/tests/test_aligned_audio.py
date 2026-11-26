@@ -264,7 +264,7 @@ def test_unsupported_script_and_exhausted_quota_do_not_purchase(harness, monkeyp
     calls = []
     enable_voice(h, lambda request: calls.append(request) or audio_response())
     with pytest.raises(narration_alignment.AlignmentError):
-        aligned_audio.generate(h.ctx, topic, {**passage, 'sentences': [{'text': '2 + 2 = 4'}]})
+        aligned_audio.generate(h.ctx, topic, {**passage, 'sentences': [{'text': 'Look up a/b.'}]})
     monkeypatch.setattr(h.ctx.ai.ledger, 'claim_voice_slot', lambda *args, **kwargs: (_ for _ in ()).throw(BudgetError('daily quota')))
     preview = aligned_audio.generate(h.ctx, topic, passage, dry_run=True)
     assert not preview['allowed'] and preview['reason'] == 'daily quota'
@@ -280,3 +280,232 @@ def test_invalid_local_timings_are_not_published(starts, duration, count):
     manifest = {'version': 4, 'passageHash': 'script', 'sentenceCount': count,
         'tracks': [{'startSentence': 0, 'sentenceCount': count, 'sentenceStarts': starts, 'duration': duration}]}
     assert not audio.validate_manifest(manifest, 'script', count)[0]
+
+
+def test_decimal_pronunciation_is_language_specific():
+    from tutoring.narration_alignment import speak_decimals
+    assert speak_decimals('48.05 pounds', 'en-US') == 'forty-eight point zero five pounds'
+    assert speak_decimals('2,05 metros', 'pt-BR') == 'dois vírgula zero cinco metros'
+    assert speak_decimals('1,000 students', 'en-US') == '1,000 students'
+    assert speak_decimals('R$2,50', 'pt-BR') == 'R$2,50'
+
+def test_voice_reads_math_notation_without_answering_the_equation():
+    from tutoring.speech_text import say_math
+    assert say_math('A = 2 3/6; write < or >.', 'en-US') == (
+        'A equals two and three over six; write less than or greater than.')
+    assert say_math('8 + 9; 4 − 1', 'en-US') == 'eight plus nine; four minus one'
+    assert say_math('1/4 e 2 1/3', 'pt-BR') == 'um sobre quatro e dois e um sobre três'
+    assert say_math('12/25/2026', 'en-US') == '12/25/2026'
+
+
+def test_portuguese_spelled_letter_list_aligns_on_spoken_names():
+    assert narration_alignment.normalize('A, B, C, D, E, F, G, H, I, J, Q.', 'pt-BR') == (
+        'a bê cê dê e efe gê agá i jota ke')
+    assert narration_alignment.normalize('Choose A or B.', 'en-US') == 'choose a or b'
+
+
+def test_zero_audio_budget_only_synchronizes_saved_recordings(harness, monkeypatch):
+    h = harness
+    topic, passage = prepared(h, monkeypatch)
+    calls = []
+    enable_voice(h, lambda request: calls.append(request) or audio_response())
+
+    preview = aligned_audio.generate(h.ctx, topic, passage, maximum_usd=0, dry_run=True)
+    assert not preview['allowed']
+    with pytest.raises(BudgetError, match='zero audio budget'):
+        aligned_audio.generate(h.ctx, topic, passage, maximum_usd=0)
+    assert not calls
+
+    aligned_audio.generate(h.ctx, topic, passage)
+    changed = {**passage, 'passage_sha256': 'local-retiming',
+               'sentences': [{'text': 'Notice the'}, {'text': 'map. What changed?'}]}
+    result = aligned_audio.generate(h.ctx, topic, changed, maximum_usd=0)
+    assert result['job_status'] == 'ready'
+    assert result['estimated_cost_usd'] == 0
+    assert len(calls) == 1
+
+
+def test_saved_common_block_does_not_revert_spoken_math_plan(harness, monkeypatch):
+    h = harness
+    topic, passage = prepared(h, monkeypatch)
+    passage['sentences'][1]['text'] = '8 + 9.'
+    monkeypatch.setattr(aligned_audio, 'MAX_CHARACTERS', 20)
+    calls = []
+    enable_voice(h, lambda request: calls.append(request) or audio_response())
+    accept = narration_alignment.align
+
+    def fail_second(ctx, data, sentences, language):
+        if len(calls) == 2:
+            raise narration_alignment.AlignmentError('The second recording needs review')
+        return accept(ctx, data, sentences, language)
+
+    monkeypatch.setattr(narration_alignment, 'align', fail_second)
+    initial = aligned_audio.generate(h.ctx, topic, passage, dry_run=True)
+    with pytest.raises(narration_alignment.AlignmentError):
+        aligned_audio.generate(h.ctx, topic, passage)
+
+    repair = aligned_audio.generate(h.ctx, topic, passage, repair_block=1, dry_run=True)
+    assert repair['track_id'] == initial['track_id']
+    assert repair['completed_parts'] == 1
+    assert len(calls) == 2
+
+
+def test_rerecording_voices_standalone_exercise_numbers(harness, monkeypatch):
+    from tutoring import speech_text
+
+    h = harness
+    topic, passage = prepared(h, monkeypatch)
+    passage['sentences'][0]['text'] = '1.'
+    spoken_number = speech_text.say_printed_number
+    monkeypatch.setattr(speech_text, 'say_printed_number', lambda text, language: text)
+    calls = []
+    enable_voice(h, lambda request: calls.append(json.loads(request.content)) or audio_response())
+    accept = narration_alignment.align
+
+    def reject_first(ctx, data, sentences, language):
+        if len(calls) == 1:
+            raise narration_alignment.AlignmentError('The recording skipped an exercise number')
+        return accept(ctx, data, sentences, language)
+
+    monkeypatch.setattr(narration_alignment, 'align', reject_first)
+    with pytest.raises(narration_alignment.AlignmentError):
+        aligned_audio.generate(h.ctx, topic, passage)
+
+    monkeypatch.setattr(speech_text, 'say_printed_number', spoken_number)
+    result = aligned_audio.generate(h.ctx, topic, passage, repair_block=0)
+    assert result['job_status'] == 'ready'
+    assert len(calls) == 2
+    assert calls[0]['input'][0]['content'][0]['text'].startswith('1. ')
+    assert calls[1]['input'][0]['content'][0]['text'].startswith('One. ')
+
+
+def test_repair_renders_marked_portuguese_syllables_as_paused_speech():
+    from tutoring.speech_text import say_marked_syllables
+
+    assert say_marked_syllables('Uma palma a cada sílaba. RA — PO — SA.', 'pt-BR') == (
+        'Uma palma a cada sílaba. ra, po, sa.')
+    assert say_marked_syllables('CÉU — DOURADO', 'pt-BR') == 'CÉU — DOURADO'
+    assert say_marked_syllables('USA — UK', 'en-US') == 'USA — UK'
+
+
+def test_google_narration_sends_grouped_numbers_as_exact_words(harness, monkeypatch):
+    from tutoring.speech_text import say_grouped_integers
+
+    h = harness
+    topic, passage = prepared(h, monkeypatch)
+    passage['sentences'][0]['text'] = 'Read 51,487,354.'
+    passage['sentences'][1]['text'] = '2.'
+    calls = []
+    enable_voice(h, lambda request: calls.append(json.loads(request.content)) or audio_response())
+
+    preview = aligned_audio.generate(h.ctx, topic, passage, dry_run=True)
+    result = aligned_audio.generate(h.ctx, topic, passage)
+    text = calls[0]['input'][0]['content'][0]['text']
+    assert 'fifty-one million' in text and '51,487,354' not in text
+    assert text.endswith('Two.')
+    assert result['track_id'] == preview['track_id']
+    assert aligned_audio.generate(h.ctx, topic, passage)['reused']
+    assert len(calls) == 1
+    assert say_grouped_integers('1.000 e 2,05', 'pt-BR') == 'mil e 2,05'
+    assert say_grouped_integers('1,234.56', 'en-US') == '1,234.56'
+    assert say_grouped_integers('2,000 3,000 4,000', 'en-US') == 'two thousand. three thousand. four thousand'
+    assert say_grouped_integers('2,000 3,000', 'en-US', pause_lists=False) == 'two thousand three thousand'
+
+
+def test_grouped_number_repair_keeps_working_blocks_and_rejects_uncertain_replacement(harness, monkeypatch):
+    from tutoring import speech_text
+
+    h = harness
+    topic, passage = prepared(h, monkeypatch)
+    passage['sentences'][1]['text'] = '51,487,354.'
+    monkeypatch.setattr(aligned_audio, 'MAX_CHARACTERS', 20)
+    grouped = speech_text.say_grouped_integers
+    monkeypatch.setattr(speech_text, 'say_grouped_integers', lambda text, language, **options: text)
+    calls = []
+    enable_voice(h, lambda request: calls.append(json.loads(request.content)) or audio_response())
+    accept = narration_alignment.align
+
+    def reject_old_recording(ctx, data, sentences, language):
+        if len(calls) in (2, 3):
+            raise narration_alignment.AlignmentError('The table was read incorrectly')
+        return accept(ctx, data, sentences, language)
+
+    monkeypatch.setattr(narration_alignment, 'align', reject_old_recording)
+    with pytest.raises(narration_alignment.AlignmentError):
+        aligned_audio.generate(h.ctx, topic, passage)
+    with pytest.raises(narration_alignment.AlignmentError):
+        aligned_audio.generate(h.ctx, topic, passage, repair_block=1)
+    job = h.ctx.ai.ledger.jobs()[-1]
+    first, prior_repair = job['request_ids']
+    monkeypatch.setattr(speech_text, 'say_grouped_integers', grouped)
+    state = h.ctx.ai.ledger.request_state
+    monkeypatch.setattr(h.ctx.ai.ledger, 'request_state',
+                        lambda request_id: 'uncertain' if request_id == prior_repair else state(request_id))
+    with pytest.raises(BudgetError, match='charge needs review'):
+        aligned_audio.generate(h.ctx, topic, passage, repair_block=1, dry_run=True)
+
+    monkeypatch.setattr(h.ctx.ai.ledger, 'request_state', state)
+    result = aligned_audio.generate(h.ctx, topic, passage, repair_block=1)
+    assert result['job_status'] == 'ready'
+    assert result['track_id'] == job['id']
+    assert len(calls) == 4
+    assert 'fifty-one million' in calls[-1]['input'][0]['content'][0]['text']
+    assert h.ctx.ai.ledger.jobs()[-1]['request_ids'][0] == first
+    assert h.ctx.ai.ledger.part(prior_repair)
+
+
+def test_new_number_pauses_reuse_already_purchased_spoken_block(harness, monkeypatch):
+    from tutoring import speech_text
+
+    h = harness
+    topic, passage = prepared(h, monkeypatch)
+    passage['sentences'][0]['text'] = '1,000 2,000.'
+    passage['sentences'][1]['text'] = 'A second sentence about a map.'
+    monkeypatch.setattr(aligned_audio, 'MAX_CHARACTERS', 36)
+    grouped = speech_text.say_grouped_integers
+    monkeypatch.setattr(speech_text, 'say_grouped_integers',
+                        lambda text, language, **options: grouped(text, language, pause_lists=False))
+    calls = []
+    enable_voice(h, lambda request: calls.append(request) or audio_response())
+    accept = narration_alignment.align
+
+    def reject_second(ctx, data, sentences, language):
+        if len(calls) == 2:
+            raise narration_alignment.AlignmentError('The second block needs review')
+        return accept(ctx, data, sentences, language)
+
+    monkeypatch.setattr(narration_alignment, 'align', reject_second)
+    with pytest.raises(narration_alignment.AlignmentError):
+        aligned_audio.generate(h.ctx, topic, passage)
+    previous = h.ctx.ai.ledger.jobs()[-1]
+
+    monkeypatch.setattr(speech_text, 'say_grouped_integers', grouped)
+    monkeypatch.setattr(narration_alignment, 'align', accept)
+    preview = aligned_audio.generate(h.ctx, topic, passage, maximum_usd=0, dry_run=True)
+    assert preview['track_id'] == previous['id']
+    assert preview['completed_parts'] == 1
+    assert preview['estimated_cost_usd'] == 0
+
+    result = aligned_audio.generate(h.ctx, topic, passage, maximum_usd=0)
+    assert result['job_status'] == 'ready' and len(calls) == 2
+    assert h.ctx.ai.ledger.jobs()[-1]['request_ids'] == previous['request_ids']
+
+
+def test_number_row_records_one_value_per_request_and_publishes_full_lesson(harness, monkeypatch):
+    h = harness
+    topic, passage = prepared(h, monkeypatch)
+    passage['sentences'][0]['text'] = '1,000 2,000 3,000.'
+    calls = []
+    enable_voice(h, lambda request: calls.append(json.loads(request.content)) or audio_response())
+    preview = aligned_audio.generate(h.ctx, topic, passage, dry_run=True)
+    assert preview['parts'] == 1 and preview['estimated_cost_usd'] > 0
+    assert not calls
+    result = aligned_audio.generate(h.ctx, topic, passage)
+    assert result['job_status'] == 'ready'
+    assert result['cost_usd'] > 0
+    assert [body['input'][0]['content'][0]['text'] for body in calls] == [
+        'one thousand.', 'two thousand.', 'three thousand.', 'What changed?',
+    ]
+    assert aligned_audio.generate(h.ctx, topic, passage)['reused']
+    assert len(calls) == 4
+    assert len(h.ctx.ai.ledger.jobs()[-1]['segments']['0']) == 4

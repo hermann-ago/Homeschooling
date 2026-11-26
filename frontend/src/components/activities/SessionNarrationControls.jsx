@@ -6,16 +6,16 @@ import LessonOptions from './LessonOptions';
  *  stand as two labelled choices; replay lives beside play in the control row. */
 export default function SessionNarrationControls({ tracks, source, speed, onChange, onReplay, canReplay, voiceSetup, error, inMenu = false }) {
   const selected = tracks.find((track) => track.track_id === source);
-  const voice = <select aria-label="Session voice" value={source} onChange={(event) => onChange({ source: event.target.value })}>
+  const voice = <select aria-label="Session voice" value={source} disabled={!tracks.length} onChange={(event) => onChange({ source: event.target.value })}>
     {tracks.map((track) => <option key={track.track_id} value={track.track_id}>{narrationVoiceLabel(track, true)}</option>)}
-    <option value="device">Device voice</option>
+    {!tracks.length && <option value="">No recording yet</option>}
   </select>;
   const pace = <select aria-label="Session reading speed" value={speed} onChange={(event) => onChange({ speed: Number(event.target.value) })}>
     {NARRATION_SPEEDS.map((value) => <option key={value} value={value}>{value}×</option>)}
   </select>;
   const notes = <>
     {selected && <p className="text-xs text-muted">AI-generated voice · saved recording. Highlighting follows the recorded passage.</p>}
-    {selected?.fallback_parts > 0 && <p className="text-xs text-attention">Some passages have no saved recording and stay text-only. You can choose Device voice to listen to them.</p>}
+    {selected?.fallback_parts > 0 && <p className="text-xs text-attention">Some passages have no saved recording and stay text-only.</p>}
     {error && <p role="alert" className="text-xs text-problem">{error}</p>}
     {!tracks.length && voiceSetup && <><p className="text-xs text-muted">This lesson has no saved voice recording yet.</p>{voiceSetup}</>}
   </>;

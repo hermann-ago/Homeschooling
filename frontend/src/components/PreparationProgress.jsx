@@ -1,12 +1,13 @@
 /** The server's durable preparation state, including saved partial results. */
-import { reviewRecovered } from '../utils/preparationStatus';
+import { audioRecovered, reviewRecovered } from '../utils/preparationStatus';
 
 export default function PreparationProgress({ status }) {
   const job = status?.job;
   const voice = status?.audio;
   const running = ['queued', 'running'].includes(job?.status);
   const audioRunning = ['queued', 'running', 'aligning'].includes(voice?.status);
-  const recovered = reviewRecovered(status);
+  const readyAudio = audioRecovered(status);
+  const recovered = reviewRecovered(status) || readyAudio;
   const problem = job?.status === 'paused' && !recovered ? status.review?.error || job.error : !running && voice?.status === 'paused' ? voice.error : null;
   if (!job && !audioRunning && !problem) return null;
   const phase = job?.phase;
@@ -14,7 +15,7 @@ export default function PreparationProgress({ status }) {
     : job?.status === 'queued' ? 'Request received · waiting to start'
       : running || audioRunning ? phase === 'review' ? 'Checking the saved lesson script…'
         : phase === 'audio' || audioRunning ? 'Recording and synchronizing the voice…' : 'Writing the lesson script…'
-        : recovered ? 'Script reviewed · ready to prepare voice' : job?.status === 'completed' ? 'Preparation finished' : 'Preparation status';
+        : readyAudio ? 'Saved recording ready' : recovered ? 'Script reviewed · ready to prepare voice' : job?.status === 'completed' ? 'Preparation finished' : 'Preparation status';
   return <div className="rounded-xl bg-paper p-3 text-sm flex flex-col gap-1" aria-label="Preparation progress">
     <p role={problem ? 'alert' : 'status'} className={problem ? 'font-semibold text-problem' : 'font-semibold'}>{message}{problem ? `: ${problem}` : ''}</p>
     <p className="text-muted">Script: {status.script_status === 'ready' ? 'saved' : status.script_status === 'outdated' ? 'older version saved' : 'not saved yet'} · Voice: {voice?.status === 'ready' ? 'ready' : voice?.completed_parts ? 'partly saved' : 'not ready yet'}</p>

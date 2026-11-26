@@ -139,7 +139,7 @@ describe('Activity reading boundaries and exact saved playback', () => {
     expect(screen.getByText(/stay text-only/)).toBeTruthy();
   });
 
-  it('offers explicit device playback for a missing passage, then returns to saved audio within the reading', async () => {
+  it('resumes saved audio inside the current reading after a text-only passage', async () => {
     const spoken = [];
     vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(text) { this.text = text; } });
     vi.stubGlobal('speechSynthesis', { cancel: vi.fn(), getVoices: () => [], speak: (utterance) => { spoken.push(utterance); utterance.onstart?.(); } });
@@ -157,13 +157,13 @@ describe('Activity reading boundaries and exact saved playback', () => {
     fireEvent.loadedMetadata(container.querySelector('audio'));
     fireEvent.play(container.querySelector('audio'));
     fireEvent.ended(container.querySelector('audio'));
-    await waitFor(() => expect(transport.mock.lastCall[0]).toMatchObject({ unrecorded: true, available: true, playing: false }));
+    await waitFor(() => expect(transport.mock.lastCall[0]).toMatchObject({ unrecorded: true, available: false, playing: false }));
     expect(spoken).toHaveLength(0);
     expect(finished).not.toHaveBeenCalled();
     act(() => transport.mock.lastCall[0].toggle());
-    expect(spoken.map((item) => item.text)).toEqual(['Current passage second.']);
+    expect(spoken).toHaveLength(0);
     expect(screen.getByLabelText('Voice').value).toBe('saved-voice');
-    act(() => spoken[0].onend());
+    fireEvent.click(screen.getByRole('button', { name: 'Continue to next recording' }));
     await waitFor(() => expect(container.querySelector('audio')?.getAttribute('src')).toBe('blob:part-2'));
     const next = container.querySelector('audio');
     fireEvent.pause(next); // A browser may pause while changing the source.
@@ -193,7 +193,7 @@ describe('Activity reading boundaries and exact saved playback', () => {
     fireEvent.click(screen.getByText('Current passage second.'));
     await waitFor(() => expect(screen.getByRole('status')).toBeTruthy());
     rerender(<Reading externalControls settingsInHeader selectedSource="device" />);
-    await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+    expect(screen.getByRole('status').textContent).toContain('No recorded audio for this passage');
   });
 
   it('continues between saved parts despite source-loading pause, but interruption cancels that continuation', async () => {
@@ -206,22 +206,24 @@ describe('Activity reading boundaries and exact saved playback', () => {
     await waitFor(() => expect(container.querySelector('audio')).not.toBeNull());
     fireEvent.play(container.querySelector('audio')); fireEvent.ended(container.querySelector('audio'));
     await waitFor(() => expect(container.querySelector('audio')?.getAttribute('src')).toBe('blob:part-1'));
-    const audio = container.querySelector('audio');
+    let audio = container.querySelector('audio');
     fireEvent.pause(audio); fireEvent.loadedMetadata(audio);
     expect(window.HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1);
     fireEvent.play(audio);
     // Replay the previous part, then interrupt the pending next-part load.
     fireEvent.click(screen.getByText('Current passage first.'));
     await waitFor(() => expect(container.querySelector('audio')?.getAttribute('src')).toBe('blob:part-0'));
+    audio = container.querySelector('audio');
     fireEvent.loadedMetadata(audio); fireEvent.play(audio); fireEvent.ended(audio);
     await waitFor(() => expect(container.querySelector('audio')?.getAttribute('src')).toBe('blob:part-1'));
+    audio = container.querySelector('audio');
     act(() => pauseNarration());
     const calls = window.HTMLMediaElement.prototype.play.mock.calls.length;
     fireEvent.loadedMetadata(audio);
     expect(window.HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(calls);
   });
 
-  it('restores the unfinished device sentence within a missing recorded passage without replaying its title', async () => {
+  it('restores the saved place within a text-only passage without playing audio', async () => {
     const spoken = [];
     vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(text) { this.text = text; } });
     vi.stubGlobal('speechSynthesis', { cancel: vi.fn(), speak: (utterance) => { spoken.push(utterance); utterance.onstart?.(); } });
@@ -236,7 +238,7 @@ describe('Activity reading boundaries and exact saved playback', () => {
     await waitFor(() => expect(transport.mock.lastCall[0].unrecorded).toBe(true));
     expect(spoken).toHaveLength(0);
     act(() => transport.mock.lastCall[0].toggle());
-    expect(spoken.map((item) => item.text)).toEqual(['Unfinished reading sentence.']);
+    expect(spoken).toHaveLength(0);
     expect(cursor.mock.lastCall[0]).toMatchObject({ track_id: 'saved-voice', part_index: 1, sentence_index: 3 });
   });
   it('does not render earlier or upcoming source outside the active reading range', async () => {
@@ -283,20 +285,16 @@ describe('Activity reading boundaries and exact saved playback', () => {
     expect(api.audioManifest).not.toHaveBeenCalledWith('new-preferred');
   });
 
-  it('device narration stays inside the range and pauses synchronously for an interruption', async () => {
-    const spoken = [];
-    const cancel = vi.fn();
-    vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(text) { this.text = text; } });
-    vi.stubGlobal('speechSynthesis', { cancel, speak: (utterance) => { spoken.push(utterance); utterance.onstart?.(); }, getVoices: () => [] });
-    const ended = vi.fn(); render(<Reading tracks={[]} onReadingEnd={ended} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
-    expect(spoken.map((item) => item.text)).toEqual(['Current passage first.']);
-    act(() => spoken[0].onend());
-    expect(spoken.map((item) => item.text)).toEqual(['Current passage first.', 'Current passage second.']);
-    act(() => pauseNarration());
-    act(() => spoken[1].onend());
-    expect(ended).not.toHaveBeenCalled();
-    expect(spoken).toHaveLength(2);
-    expect(cancel).toHaveBeenCalled();
+  it('can open a pending activity from a text-only passage', () => {
+    const onAction = vi.fn();
+    const guided = { sentences: [
+      { text: 'Read this first.' },
+      { text: 'Your turn.', pause_after: 'a1' },
+    ] };
+    render(<ReadAlong passage={guided} tracks={[]} activeIndex={0} onActiveIndex={vi.fn()}
+      onAction={onAction} pendingActions={['a1']} />);
+    expect(screen.getByRole('button', { name: 'Play' }).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Open next activity' }));
+    expect(onAction).toHaveBeenCalledWith('a1', 2);
   });
 });

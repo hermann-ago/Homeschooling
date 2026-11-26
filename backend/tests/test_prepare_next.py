@@ -44,3 +44,34 @@ def test_lesson_states_summarise_readiness_for_the_dots(harness, monkeypatch):
     assert states[str(topic)] in ('script', 'ready')
     finish(harness, seeded, guide, monkeypatch)
     assert harness.call('GET', '/api/tutor/preparation/states', params={'topic_ids': [topic]}).json()['states'][str(topic)] == 'done'
+
+
+def test_ready_dot_requires_a_complete_saved_manifest(harness, monkeypatch):
+    import json
+    from storage import layout
+    from tests.test_ai_costs import wav_data
+
+    seeded, guide = prepare(harness, monkeypatch)
+    topic = seeded['genghis']['id']
+    guide_hash = guide['passage_sha256']
+    count = len(guide['sentences'])
+    folder = layout.for_topic(harness.ctx.store, topic, layout.AUDIO)
+    partial = {'version': 4, 'passageHash': guide_hash, 'sentenceCount': count,
+               'job_status': 'ready_with_fallback', 'fallback_parts': 1,
+               'tracks': [{'startSentence': 0, 'sentenceCount': count, 'fallback': True,
+                           'timing': 'device', 'duration': 0}]}
+    with harness.ctx.store.transaction() as tx:
+        path, _ = tx.add_blob(json.dumps(partial).encode(), folder, 'calendar-partial.json', 'application/json')
+        tx.insert('audio_tracks', {'id': 'calendar-voice', 'topic_id': topic, 'passage_sha256': guide_hash,
+                  'provider': 'google-gemini', 'voice': 'Achird', 'speaking_rate': .9, 'manifest_path': path,
+                  'status': 'ready', 'characters': 20, 'sentence_count': count, 'timing': 'local-alignment'})
+    url = '/api/tutor/preparation/states'
+    assert harness.call('GET', url, params={'topic_ids': [topic]}).json()['states'][str(topic)] == 'script'
+    with harness.ctx.store.transaction() as tx:
+        wav, _ = tx.add_blob(wav_data(), folder, 'calendar-preview.wav', 'audio/wav')
+        full = {**partial, 'job_status': 'ready', 'fallback_parts': 0,
+                'tracks': [{'startSentence': 0, 'sentenceCount': count, 'duration': 1,
+                            'sentenceStarts': [index / count for index in range(count)], 'path': wav}]}
+        path, _ = tx.add_blob(json.dumps(full).encode(), folder, 'calendar-full.json', 'application/json')
+        tx.update('audio_tracks', 'calendar-voice', {'manifest_path': path})
+    assert harness.call('GET', url, params={'topic_ids': [topic]}).json()['states'][str(topic)] == 'ready'

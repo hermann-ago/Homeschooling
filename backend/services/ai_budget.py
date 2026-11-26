@@ -206,8 +206,11 @@ class BudgetLedger:
             job = db.execute("SELECT metadata FROM narration_jobs WHERE id=?", (key,)).fetchone()
             metadata = json.loads(job[0]) if job else {}
             if "request_ids" in metadata:
+                request_ids = set(metadata["request_ids"])
+                for pieces in metadata.get("segments", {}).values():
+                    request_ids.update(pieces)
                 return sum((db.execute("SELECT charged FROM requests WHERE id=?", (rid,)).fetchone() or (0,))[0]
-                           for rid in set(metadata["request_ids"])) / 1_000_000
+                           for rid in request_ids) / 1_000_000
             return db.execute("SELECT COALESCE(SUM(charged),0) FROM requests WHERE id LIKE ?",
                               (f"voice:{key}:%",)).fetchone()[0] / 1_000_000
 

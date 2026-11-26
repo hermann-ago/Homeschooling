@@ -24,15 +24,14 @@ it('requests saved feedback by message ID and plays its recording', async () => 
   expect(window.speechSynthesis.speak).not.toHaveBeenCalled();
 });
 
-it('offers device speech when paid voice is paused without switching automatically', async () => {
+it('leaves feedback text-only when paid voice is paused', async () => {
   tutorApi.feedbackAudio.mockRejectedValue(new Error('Billing paused'));
   render(<FeedbackVoice session="lesson" message={{ id: 'reply', text: 'Muito bem.' }} language="pt-BR" />);
   fireEvent.click(screen.getByRole('button', { name: 'Read aloud' }));
   await screen.findByText('Billing paused');
   expect(tutorApi.feedbackAudio).toHaveBeenCalledTimes(1);
   expect(window.speechSynthesis.speak).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByText('Use device voice'));
-  expect(window.speechSynthesis.speak.mock.calls[0][0]).toMatchObject({ text: 'Muito bem.', lang: 'pt-BR' });
+  expect(screen.queryByText('Use device voice')).toBeNull();
 });
 
 it('retrieves saved recall narration by action ID', async () => {

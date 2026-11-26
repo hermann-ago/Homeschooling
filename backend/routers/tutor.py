@@ -442,7 +442,7 @@ class ReaderNarrationRequest(BaseModel):
     dry_run: bool = True
     guide: bool = False
     session: str | None = None
-    maximum_usd: float | None = Field(default=DEFAULT_AUDIO_CAP_USD, gt=0, le=2)
+    maximum_usd: float | None = Field(default=DEFAULT_AUDIO_CAP_USD, ge=0, le=2)
     repair_block: int | None = Field(default=None, ge=0, strict=True)
     retry_missing:bool=False
     provider:Literal['configured','google-gemini']='configured'
@@ -467,6 +467,8 @@ def reader_narration(payload: ReaderNarrationRequest):
     provider=selected_provider or context().config.get('tts',{}).get('provider','google-gemini')
     if selected_provider and not payload.guide:
         raise HTTPException(400,'A per-request provider is supported for guided lesson recordings.')
+    if payload.maximum_usd == 0 and (not payload.guide or payload.retry_missing or payload.repair_block is not None):
+        raise HTTPException(400, 'A zero audio budget can only synchronize an existing guided recording.')
     repair_options = {}
     if payload.retry_missing:
         settings=context().config.get('tts',{})
@@ -1326,7 +1328,7 @@ def audio_manifest(track_id: str):
 def audio_part(track_id: str, index: int):
     tracks = _manifest(track_id).get("tracks", [])
     if 0 <= index < len(tracks) and tracks[index].get("fallback"):
-        raise HTTPException(404, "This passage uses device speech")
+        raise HTTPException(404, "This passage has no saved recording")
     if not 0 <= index < len(tracks):
         raise HTTPException(status_code=404, detail="No such audio part")
     data = context().file_bytes(tracks[index]["path"], tracks[index].get("sha256"))

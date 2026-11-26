@@ -236,6 +236,48 @@ def test_grouped_timing_never_invents_a_sentence_boundary():
         timed_recording(result,[{'text':'First.'},{'text':'Next.'}])
 
 
+def test_resume_truncated_math_reuses_verified_clips(harness, monkeypatch):
+    calls = []
+    formula = '1,265 + 3,448 + 201 = 4,914.'
+    complete = 'Add the digits in each column, beginning with the ones on the right.'
+    truncated = ' '.join([complete, formula, 'Then add the tens, hundreds, and thousands.'])
+
+    def respond(request):
+        text = json.loads(request.content)['text']
+        calls.append(text)
+        reply = speech(text).json()
+        if text == truncated:
+            timing = reply['timestampInfo']['characterAlignment']
+            start = truncated.index('4,914')
+            tail = [timing['characterStartTimeSeconds'][start]] * (len(truncated) - start)
+            timing['characterStartTimeSeconds'][start:] = tail
+            timing['characterEndTimeSeconds'][start:] = tail
+            timing['characters'].append('')
+            timing['characterStartTimeSeconds'].append(tail[-1] + .01)
+            timing['characterEndTimeSeconds'].append(tail[-1] + .01)
+        return httpx.Response(200, json=reply)
+
+    seeded, package = setup(harness, respond)
+    package['sentences'] = [{'text': text, 'paragraphIndex': i} for i, text in enumerate(
+        ['Welcome to the lesson.', complete, formula, 'Then add the tens, hundreds, and thousands.'])]
+    package['activities'] = [{'start_sentence': 0, 'end_sentence': 0}, {'start_sentence': 1, 'end_sentence': 3}]
+    from tutoring.elevenlabs_reuse import sections
+    with monkeypatch.context() as previous:
+        previous.setattr(inworld_audio, 'plan_sections', lambda p, *args: (p, sections(p, inworld_audio.blocks)))
+        with pytest.raises(ValueError, match='cut off the end'):
+            inworld_audio.generate(harness.ctx, seeded['genghis'], package)
+    estimate = inworld_audio.generate(harness.ctx, seeded['genghis'], package, dry_run=True)
+    assert estimate['allowed'] and estimate['completed_parts'] == 1
+    made = inworld_audio.generate(harness.ctx, seeded['genghis'], package)
+    assert made['job_status'] == 'ready'
+    assert calls.count('Welcome to the lesson.') == calls.count(truncated) == 1
+    assert any('plus' in text and 'equals' in text and '=' not in text for text in calls[2:])
+    row = harness.ctx.store.get('audio_tracks', made['track_id'])
+    manifest = json.loads(harness.ctx.file_bytes(row['manifest_path']))
+    assert audio.validate_manifest(manifest, package['passage_sha256'], 4)[0]
+    assert package['sentences'][2]['text'] == formula
+
+
 def test_child_can_inherit_changed_family_narrator_without_purchasing(harness):
     s, _ = setup(harness, lambda request: pytest.fail('Preferences never synthesize'))
     child = s['lucas']['id']

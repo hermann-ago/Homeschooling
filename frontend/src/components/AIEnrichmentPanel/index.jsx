@@ -8,7 +8,6 @@ import {
 import clsx from 'clsx';
 import { TOOLS, COLOUR } from './constants';
 import QuizView from './QuizView';
-import AudioView from './AudioView';
 import TermsView from './TermsView';
 import ExplainView from './ExplainView';
 
@@ -236,9 +235,6 @@ export default function AIEnrichmentPanel({
               {/* Tool-specific views */}
               {activeTool === 'quiz' && Array.isArray(activeResult) && (
                 <QuizView questions={activeResult} />
-              )}
-              {activeTool === 'audio' && typeof activeResult === 'string' && (
-                <AudioView text={activeResult} />
               )}
               {activeTool === 'terms' && Array.isArray(activeResult) && (
                 <TermsView terms={activeResult} />

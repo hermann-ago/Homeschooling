@@ -41,11 +41,23 @@ def status(ctx, guide_id, *, all_jobs=None,provider=None):
     return result
 
 
+def complete_track(tracks):
+    """Prefer a complete saved narrator even if another provider is configured."""
+    complete = [track for track in tracks if track['synchronized'] and track['status'] == 'ready'
+                and not track.get('fallback_parts') and track.get('job_status') != 'ready_with_fallback']
+    return next((track for track in complete if track.get('preferred')), complete[0] if complete else None)
+
+
 def schedule(ctx, topic, guide, voice, rate, tasks):
     """A saved guide is the identity. Re-entry never blindly retries failed purchases."""
     tts = ctx.config.get("tts", {})
     enabled = tts.get('inworld_enabled', False) if tts.get('provider') == 'inworld' else tts.get('elevenlabs_enabled', False) if tts.get('provider') == 'elevenlabs' else tts.get('enabled')
     if not enabled or tts.get("provider", "google-gemini") not in ("google-gemini", "kokoro-local", "elevenlabs", "inworld"):
+        return
+    if not tts.get('auto_prepare', True) and tts.get('provider') != 'kokoro-local':
+        return
+    tracks = ctx.tutor.audio_tracks(topic, guide, only=guide['passage_sha256'])
+    if complete_track(tracks):
         return
     from .script_review import require_audio
     try:require_audio(ctx,guide)

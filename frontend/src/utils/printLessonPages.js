@@ -1,5 +1,6 @@
 import { pdfjs } from 'react-pdf';
 import { arrangeLessonPrintSides, lessonPrintLayout } from './lessonPrintOptions';
+import { pdfDocumentOptions } from './pdfDocumentOptions';
 
 const PRINT_DPI = 150;
 let printFrame = null;
@@ -13,7 +14,7 @@ export async function printLessonPages({ data, first, last, title = 'Lesson page
   const layout = lessonPrintLayout({ pagesPerSheet, paper, orientation });
   let loading, pdf, frame;
   try {
-    loading = pdfjs.getDocument({ data: data.slice() });
+    loading = pdfjs.getDocument({ data: data.slice(), ...pdfDocumentOptions });
     pdf = await loading.promise;
     if (first < base || last - base + 1 > pdf.numPages) throw new Error('The lesson page range is outside this book.');
     printFrame?.remove();

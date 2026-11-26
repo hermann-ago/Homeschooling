@@ -1,17 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
 import { tutorApi } from '../api/tutor';
 import { Volume2 } from 'lucide-react';
-import { Button } from '../ui';
-import { beginNarration, isNarrating, registerNarrator } from '../utils/narration';
+import { beginNarration, registerNarrator } from '../utils/narration';
 
 const HOLD_LIMIT_MS = 6000;
 
-export default function FeedbackVoice({ session, message, language, action = false, trackId = null, autoPlay = false,speed=1 }) {
+export default function FeedbackVoice({ session, message, action = false, trackId = null, autoPlay = false,speed=1 }) {
   const [busy, setBusy] = useState(false);
   const [urls, setUrls] = useState([]);
   const [index, setIndex] = useState(0);
   const [notice, setNotice] = useState('');
-  const [deviceAvailable, setDeviceAvailable] = useState(false);
   // A new reply is shown when it can be heard, so words and voice arrive together.
   // It never waits long: a slow or failed voice shows the words on their own.
   const [settled, setSettled] = useState(false);
@@ -28,15 +26,14 @@ export default function FeedbackVoice({ session, message, language, action = fal
   useEffect(() => registerNarrator(narratorId.current, () => {
     requestVersion.current += 1;
     audio.current?.pause();
-    if (isNarrating(narratorId.current)) window.speechSynthesis?.cancel();
   }), []);
   useEffect(() => () => { urls.forEach((url)=>URL.revokeObjectURL(url)); }, [urls]);
   const read = async (auto = false) => {
     beginNarration(narratorId.current);
     const version = ++requestVersion.current;
-    audio.current?.pause(); window.speechSynthesis?.cancel();
+    audio.current?.pause();
     setUrls([]);
-    setBusy(true); setNotice(''); setDeviceAvailable(false);
+    setBusy(true); setNotice('');
     try {
       const requestAudio = action ? tutorApi.actionAudio : tutorApi.feedbackAudio;
       // A live reply is spoken at once: the server refuses a voice it may not buy, so the
@@ -50,18 +47,16 @@ export default function FeedbackVoice({ session, message, language, action = fal
       const result = action ? await requestAudio(session, message.id, false, ...(trackId ? [trackId] : []))
         : await requestAudio(session, message.id, false, trackId, auto);
       const manifest = await tutorApi.audioManifest(result.track_id);
-      if (manifest.tracks.some((part) => part.fallback)) throw new Error('This reply uses device speech.');
+      if (manifest.tracks.some((part) => part.fallback)) throw new Error('No complete recording for this reply.');
       const next = [];
       try {
         for (let part = 0; part < manifest.tracks.length; part += 1) next.push(await tutorApi.audioPart(result.track_id, part));
       } catch (e) { next.forEach((url)=>URL.revokeObjectURL(url)); throw e; }
       if (version !== requestVersion.current) { next.forEach((url)=>URL.revokeObjectURL(url)); return; }
-      window.speechSynthesis?.cancel();
       setIndex(0); setUrls(next);
     } catch (e) {
       if (version !== requestVersion.current) return;
       setNotice(e.message);
-      setDeviceAvailable(Boolean(window.speechSynthesis && typeof SpeechSynthesisUtterance !== 'undefined'));
     } finally { setBusy(false); setSettled(true); }
   };
   useEffect(() => {
@@ -78,12 +73,5 @@ export default function FeedbackVoice({ session, message, language, action = fal
       aria-label={busy ? 'Preparing voice…' : 'Read aloud'} title={busy ? 'Preparing voice…' : 'Read aloud (AI-generated voice)'}><Volume2 size={15} aria-hidden="true" /></button>
     {urls.length > 0 && <audio ref={audio} src={urls[index]} autoPlay onPlay={() => beginNarration(narratorId.current)} onEnded={() => { if (index + 1 < urls.length) setIndex(index + 1); }} />}
     {notice && <p className="text-xs text-muted">{notice}</p>}
-    {deviceAvailable && <Button size="sm" variant="quiet" onClick={() => {
-      beginNarration(narratorId.current);
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(message.text);
-      utterance.lang = language; utterance.rate = 0.9;
-      window.speechSynthesis.speak(utterance); setNotice('Using the device voice.');
-    }}>Use device voice</Button>}
   </div>;
 }

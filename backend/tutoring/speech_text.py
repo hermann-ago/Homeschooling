@@ -9,6 +9,8 @@ signs and ordinary punctuation are words to a voice and stay.
 import re
 import unicodedata
 
+from num2words import num2words
+
 # An answer line or box: underscores, a row of dots or dashes, empty brackets.
 GAP = re.compile(r'_+|\.{4,}|…{2,}|-{3,}|–{2,}|—{2,}|\(\s*\)|\[\s*\]')
 PAUSE = '\x00'  # where a gap stood, until we know whether a pause belongs there
@@ -58,3 +60,98 @@ def for_voice(passage):
             text = text[:-1] + '.'  # "Termina: ____" is said as a word in a list, not a lead-in
         sentences.append(sentence if text == original else {**sentence, 'text': text or '…'})
     return {**passage, 'sentences': sentences}
+
+
+ARITHMETIC = re.compile(r'(?<![\w,.€£$])\d+(?:[,.]\d{3})*(?:\s*[+=×÷−]\s*\d+(?:[,.]\d{3})*)+(?!\w|[,.]\d)')
+OPERATOR_WORDS = {
+    'en-US': {'+': 'plus', '=': 'equals', '×': 'times', '÷': 'divided by', '−': 'minus'},
+    'pt-BR': {'+': 'mais', '=': 'igual a', '×': 'vezes', '÷': 'dividido por', '−': 'menos'},
+}
+
+
+def say_arithmetic(text, language):
+    """Read whole-number equations aloud and keep the on-screen notation intact."""
+    operators = OPERATOR_WORDS[language]
+    separator, other, locale = ('.', ',', 'pt_BR') if language == 'pt-BR' else (',', '.', 'en')
+
+    def render(match):
+        tokens = re.split(r'\s*([+=×÷−])\s*', match.group())
+        if any(other in number for number in tokens[::2]):
+            return match.group()  # A decimal or foreign grouping needs explicit wording.
+        return ' '.join(operators[token] if token in operators else
+                        num2words(int(token.replace(separator, '')), lang=locale) for token in tokens)
+
+    return ARITHMETIC.sub(render, text)
+
+
+
+FRACTION = re.compile(
+    r'(?<![\w./])(?:(?P<whole>\d+)\s+)?(?P<numerator>\d+)/(?P<denominator>[1-9]\d*)(?![\w/]|\.\d)'
+)
+MATH_SYMBOL = re.compile(r'(?<!\S)[+−×÷=<>](?=$|[\s,.;:?!])')
+
+
+def _grouped_number(language):
+    separator, locale = ('.', 'pt_BR') if language == 'pt-BR' else (',', 'en')
+    pattern = rf'\d{{1,3}}(?:{re.escape(separator)}\d{{3}})+(?!\w|[.,]\d)'
+    return separator, locale, pattern
+
+
+def say_grouped_integers(text, language, *, pause_lists=True):
+    """Spell out grouped digits and separate adjacent values in a printed row."""
+    separator, locale, number = _grouped_number(language)
+    groups = re.compile(rf'(?<![\w.,€£$]){number}')
+    following_number = re.compile(rf'[ \t]+{number}')
+
+    def render(match):
+        words = num2words(int(match[0].replace(separator, '')), lang=locale)
+        return words + '.' if pause_lists and following_number.match(text, match.end()) else words
+
+    return groups.sub(render, text)
+
+
+def split_number_row(text, language):
+    """Separate dense printed values for synthesis without adding spoken words."""
+    _, _, number = _grouped_number(language)
+    matches = list(re.finditer(rf'(?<![\w.,€£$]){number}', text))
+    if len(matches) < 3:
+        return []
+    ends = [match.end() for match in matches[:-1]] + [len(text)]
+    return [text[start:end].strip() for start, end in zip([0, *ends[:-1]], ends)]
+
+
+def say_printed_number(text, language):
+    """Spell out a standalone printed item number so speech treats it as a word."""
+    match = re.fullmatch(r'([0-9]{1,3})[.)]', text.strip())
+    if not match:
+        return text
+    locale = 'pt_BR' if language == 'pt-BR' else 'en'
+    return num2words(int(match[1]), lang=locale).capitalize() + '.'
+
+
+MARKED_SYLLABLES = re.compile(r'(?<!\w)[A-ZÀ-ÖØ-Þ]{1,3}(?:\s+—\s+[A-ZÀ-ÖØ-Þ]{1,3})+(?!\w)')
+
+
+def say_marked_syllables(text, language):
+    """Render short, explicitly separated syllables as spoken fragments."""
+    if language != 'pt-BR':
+        return text
+    return MARKED_SYLLABLES.sub(lambda match: ', '.join(part.strip().lower() for part in match[0].split('—')), text)
+
+
+def say_math(text, language):
+    """Read common printed notation without changing the source or solving an exercise."""
+    pt = language == 'pt-BR'
+    locale, conjunction, fraction_bar = ('pt_BR', 'e', 'sobre') if pt else ('en', 'and', 'over')
+    operators = {**OPERATOR_WORDS[language],
+                 '<': 'menor que' if pt else 'less than', '>': 'maior que' if pt else 'greater than'}
+
+    def fraction(match):
+        words = [num2words(int(match['numerator']), lang=locale), fraction_bar,
+                 num2words(int(match['denominator']), lang=locale)]
+        if match['whole']:
+            words[:0] = [num2words(int(match['whole']), lang=locale), conjunction]
+        return ' '.join(words)
+
+    text = FRACTION.sub(fraction, text)
+    return MATH_SYMBOL.sub(lambda match: operators[match[0]], say_arithmetic(text, language))

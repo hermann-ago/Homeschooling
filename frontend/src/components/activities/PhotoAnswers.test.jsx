@@ -20,7 +20,7 @@ afterEach(cleanup);
 
 it('answers book work with one photo and moves on without an answer box', async () => {
   api.state.mockResolvedValue(state(exercise()));
-  api.attachWork.mockResolvedValue({ evidence_id: 'E1' });
+  api.attachWork.mockResolvedValue({ evidence_id: 'E1', revision: 2 });
   api.event.mockResolvedValue(state(next(), { revision: 3, checking: true,
     progress: { items: [{ id: 'a1', outcome: 'checking', check: { prompt: 'Complete the words with s or ss.' } }] } }));
   render(<ActivityLesson sessionId="s1" />);
@@ -33,9 +33,23 @@ it('answers book work with one photo and moves on without an answer box', async 
   fireEvent.change(screen.getByLabelText('Photo of my work', { selector: 'input' }), { target: { files: [file] } });
   await waitFor(() => expect(api.event).toHaveBeenCalledTimes(1));
   expect(api.attachWork).toHaveBeenCalledWith('s1', 1, file, 'a1');
-  expect(api.event.mock.calls[0][1]).toMatchObject({ type: 'snap_work', activity_id: 'a1', payload: { evidence_ids: ['E1'] } });
+  expect(api.event.mock.calls[0][1]).toMatchObject({ type: 'snap_work', activity_id: 'a1', interaction_id: 'i1',
+    expected_revision: 2, payload: { evidence_ids: ['E1'] } });
+  expect(api.state).toHaveBeenCalledTimes(1);
   expect(await screen.findByText('Checking 1 answer…')).toBeTruthy();
   expect(screen.getByText('Next part.')).toBeTruthy();
+});
+
+it('keeps the photo tied to the original prompt when another device advances', async () => {
+  api.state.mockResolvedValueOnce(state(exercise())).mockResolvedValueOnce(state(next(), { revision: 2 }));
+  api.attachWork.mockRejectedValueOnce(Object.assign(new Error('The lesson changed'), { status: 409 }));
+  render(<ActivityLesson sessionId="s1" />);
+  await screen.findByRole('button', { name: /Photo of my work/ });
+  const file = new File(['x'], 'work.jpg', { type: 'image/jpeg' });
+  fireEvent.change(screen.getByLabelText('Photo of my work', { selector: 'input' }), { target: { files: [file] } });
+  expect(await screen.findByText('Next part.')).toBeTruthy();
+  expect(api.attachWork).toHaveBeenCalledExactlyOnceWith('s1', 1, file, 'a1');
+  expect(api.event).not.toHaveBeenCalled();
 });
 
 it('shows every question one photo covers, and what to do with them', async () => {

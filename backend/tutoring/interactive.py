@@ -457,7 +457,7 @@ class InteractiveTutor:
     def _prompt(self, session, action, message, source_key=None, *, source_pages=None, lean=False):
         """The grading context. ``source_pages`` (document id, PDF page) replaces a long lesson
         passage with the exercise's own pages; ``lean`` keeps only the learner's preferences
-        from the observations. Photo checks use both: they run on the careful model."""
+        from the observations and skips interactive activity options. Photo checks use both."""
         captures = self.db.find("activity_responses", session_id=session["id"], message_id=message["id"])
         support = captures[0].get("support_snapshot") if captures else None
         if support is not None:
@@ -585,7 +585,9 @@ Set ready_to_continue only when this action is sufficiently addressed; the stude
 If correct, confirm it in a few words, at most echoing the answer: do not explain why it is right, since the
 child has just shown they understand it, and avoid further questions. A follow_up means the action remains pending.
 {('What plays right after this step, when it is finished (private; do not teach or repeat it): ' + next_step + chr(10) + 'When this answer finishes the step, close the feedback with one short sentence that turns the page toward it, in your own words.') if next_step else ''}
-You may request at most one supported teaching activity in activity_requests, using kind and content.
+'''
+        if not lean:
+            text += f'''You may request at most one supported teaching activity in activity_requests, using kind and content.
 Use a worked_example, visual_demonstration, check_prerequisite, explain_thinking or other shared
 activity only when the actual response makes it useful. The engine validates and renders it, keeps
 required book work intact, and returns to this task afterward. Do not request an extra task after a
@@ -596,8 +598,8 @@ true_false uses IDs true/false and labels in the lesson language. Copy book opti
 do not invent alternatives or reveal a key. Set require_reasoning only when a reason is needed.
 Plain follow_up questions use text capture. To ask a new choice question use a registered activity.
 Supported activity fields: {json.dumps([{'kind': d['kind'], 'fields': list(d['input_schema'].get('properties', {}))} for d in definitions() if d['child_facing']], ensure_ascii=False)}
-Reply using the supplied JSON schema. result describes THIS response, not any earlier response.
 '''
+        text += 'Reply using the supplied JSON schema. result describes THIS response, not any earlier response.\n'
         captures = self.db.find("activity_responses", session_id=session["id"], message_id=message["id"])
         if captures:
             captured = captures[0]

@@ -292,6 +292,8 @@ def test_a_photo_check_reads_the_exercise_page_not_the_whole_lesson(harness, mon
     assert 'Genghis Khan united the tribes.' in lean and 'PDF page 3' in lean   # the exercise's own page
     assert 'The Mongols came from the north.' not in lean                     # not the rest of the lesson
     assert 'recent_sessions' not in lean and 'preferences' in lean
+    assert 'Supported activity fields:' in full and 'Supported activity fields:' not in lean
+    assert "Preserve a photo answer's exact wording in transcription." in lean
     assert len(lean) < len(full)
 
 

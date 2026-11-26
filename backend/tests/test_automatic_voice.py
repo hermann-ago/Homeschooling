@@ -131,3 +131,24 @@ def test_status_reports_saved_audio_even_when_synchronization_failed(harness,mon
     assert result['status']=='alignment_review'
     assert result['recorded_parts']==1 and result['completed_parts']==0 and result['parts']==3
     assert result['alignment']=='local'
+
+
+def test_a_saved_complete_google_track_hides_inworld_job_and_prevents_another_purchase(harness, monkeypatch):
+    seeded, guide = prepare(harness, monkeypatch)
+    ctx = harness.ctx
+    topic = seeded['genghis']
+    harness.config.update(tts={'provider': 'inworld', 'inworld_enabled': True})
+    ctx.ai.ledger.save_job('old-voice', {'status': 'paused', 'provider': 'inworld',
+        'passage_sha256': guide['passage_sha256'], 'error': 'Inworld returned 402'})
+    complete = {'status': 'ready', 'provider': 'google-gemini', 'synchronized': True,
+                'track_id': 'saved-google', 'job_status': 'ready', 'fallback_parts': 0}
+    original = type(ctx.tutor).audio_tracks
+    monkeypatch.setattr(type(ctx.tutor), 'audio_tracks', lambda self, topic, package, **filters:
+        [complete] if filters.get('only') else original(self, topic, package, **filters))
+    reader = harness.call('GET', '/api/tutor/reader', params={'learner': seeded['lucas']['id'], 'topic': topic['id']})
+    assert reader.status_code == 200
+    assert reader.json()['guide']['voice_preparation'] == {
+        'status': 'ready', 'provider': 'google-gemini', 'track_id': 'saved-google'}
+    tasks = BackgroundTasks()
+    automatic_voice.schedule(ctx, topic, guide, 'Timothy', 0.9, tasks)
+    assert tasks.tasks == []

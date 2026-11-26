@@ -8,7 +8,7 @@ import time
 
 from fastapi import BackgroundTasks
 from dependencies import select_context
-from . import passages, narration, automatic_voice
+from . import audio, passages, narration, automatic_voice
 
 ACTIVE = ('queued','running')
 
@@ -261,12 +261,13 @@ def prepare_next(ctx, child_id, subject_id, finished_topic_id):
     return job
 
 
-def lesson_states(db, topic_ids):
+def lesson_states(ctx, topic_ids):
     """A quick readiness state per lesson, for small status dots across the app:
     done, preparing, attention (preparation stopped), ready (approved script and
-    its voice), script (script without voice yet) or none. Reads saved rows
-    only; it never prepares or checks freshness."""
+    its voice), script (script without voice yet) or none. Reads saved metadata
+    and manifests without preparing a lesson or loading its source PDF."""
     from .script_review import latest
+    db = ctx.store
     wanted = set(topic_ids)
     guides, jobs, tracks = {}, {}, {}
     for row in db.all('guides'):
@@ -279,7 +280,7 @@ def lesson_states(db, topic_ids):
     for track in db.all('audio_tracks'):
         if track['topic_id'] in wanted and track.get('status') == 'ready' and track.get('manifest_path') \
                 and not (track.get('note') or '').startswith('feedback:'):
-            tracks.setdefault(track['topic_id'], set()).add(track['passage_sha256'])
+            tracks.setdefault(track['topic_id'], []).append(track)
     states = {}
     for topic_id in wanted:
         topic = db.get('topics', topic_id)
@@ -293,14 +294,23 @@ def lesson_states(db, topic_ids):
         elif not guide:
             states[topic_id] = 'attention' if job and job['status'] == 'paused' else 'none'
         else:
-            report = latest(_Ctx(db), guide['id'])
+            report = latest(ctx, guide['id'])
             approved = not report or report.get('status') == 'approved'
-            voiced = guide['guide_sha256'] in tracks.get(topic_id, set())
+            voiced = approved and any(_complete_recording(ctx, track, guide['guide_sha256'])
+                                      for track in tracks.get(topic_id, ()))
             states[topic_id] = ('ready' if voiced else 'script') if approved else 'attention'
     return states
 
 
-class _Ctx:
-    """script_review.latest reads only ctx.store."""
-    def __init__(self, store):
-        self.store = store
+def _complete_recording(ctx, track, guide_hash):
+    if track['passage_sha256'] != guide_hash:
+        return False
+    try:
+        manifest = json.loads(ctx.file_bytes(track['manifest_path']))
+        parts = manifest.get('tracks') or []
+        if (manifest.get('job_status', 'ready') != 'ready' or manifest.get('fallback_parts')
+                or not parts or any(part.get('fallback') or not part.get('path') for part in parts)):
+            return False
+        return audio.validate_manifest(manifest, guide_hash, track['sentence_count'])[0]
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False

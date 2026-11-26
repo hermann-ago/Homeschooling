@@ -5,9 +5,14 @@ import { booksApi } from '../api/books';
 import { useDevice } from './deviceContext';
 import { Button, Field } from '../ui';
 import { voiceLabel } from '../utils/narratorVoices';
+import { billingPortals } from '../utils/narrationSettings';
 
 const money = (n) => `US$${Number(n || 0).toFixed(2)}`;
 const clean = (e) => e.message.replace(/^\/[^:]+: /, '');
+const voiceBillingIssue = (status, provider) => (status.voice_jobs || []).some(
+  (job) => job.provider === (provider === 'google' ? 'google-gemini' : provider)
+    && /\b402\b|credits (?:are )?depleted|payment (?:method )?required/i.test(job.error || ''),
+);
 const narrators = {
   english_voice: [['hpp4J3VqNfWAUOO0d1Us', 'Bella · female · US English'], ['nuwpqeXdykQWOB3gY2BP', 'Adam · male · US English']],
   portuguese_voice: [['nczLZ6GvJGozyc3FlLte', 'Juliana · female · Brazilian Portuguese'], ['3ULAAai0IVN00DTWA6vF', 'Henrique · male · Brazilian Portuguese']],
@@ -39,6 +44,7 @@ export default function AICostSettings() {
       elevenlabs_voice_pt: next.voice.elevenlabs_voice_pt || 'hpp4J3VqNfWAUOO0d1Us',
       elevenlabs_learner_voices: (next.voice.elevenlabs_learner_voices || []).map(({ child_id, english_voice, portuguese_voice }) => ({ child_id, english_voice, portuguese_voice })),
       aligned_voice_blocks: Boolean(next.voice.aligned_blocks),
+      auto_prepare_voice: next.voice.auto_prepare ?? true,
       local_voice_en: next.voice.local_voice_en || 'am_michael', local_voice_pt: next.voice.local_voice_pt || 'pf_dora' });
   };
   useEffect(() => { load().catch((e) => setProblem(clean(e))); }, []);
@@ -61,15 +67,23 @@ export default function AICostSettings() {
         </div>)}
       </div>
       <p className="text-xs text-muted">Costs are tracked by month in São Paulo time. The app does not set spending limits; manage credits and limits with your providers. Provider bills may also include earlier usage, taxes, currency conversion, and other apps.</p>
-      {Object.keys(status.provider_balances || {}).length > 0 && <div className="rounded-xl bg-paper p-3 flex flex-col gap-2 text-sm">
-        <h3 className="font-semibold">Provider credit balances · last checked</h3>
-        {Object.entries(status.provider_balances).map(([provider, check]) => <div key={provider}>
-          <p>{provider === 'openai' ? 'OpenAI' : 'Google'}: {check.currency === 'BRL' ? 'R$' : 'US$'}{Number(check.balance).toFixed(2)} · automatic reload {check.auto_reload ? 'on' : 'off'}</p>
-          <p className="text-xs text-muted">Checked {new Date(check.checked_at).toLocaleString('en-GB', { timeZone: 'America/Sao_Paulo' })} · São Paulo time</p>
-          {check.note && <p className="text-xs text-muted">{check.note}</p>}
-        </div>)}
-        <p className="text-xs text-muted">Saved billing-page checks, updated when checked again. Balances may change with usage elsewhere and billing delays; these observations and recorded charges remain separate.</p>
-      </div>}
+      <div className="rounded-xl bg-paper p-3 flex flex-col gap-3 text-sm">
+        <h3 className="font-semibold">Provider credit balances</h3>
+        <p className="text-xs text-muted">Open the provider’s billing page for the current balance. The app shows the most recent saved check with its date.</p>
+        {billingPortals.map(({ id, name, url }) => {
+          const check = status.provider_balances?.[id];
+          return <div className="border-t border-line pt-2" key={id}>
+            <p className="font-semibold">{name}</p>
+            {check ? <>
+              <p>{check.currency === 'BRL' ? 'R$' : 'US$'}{Number(check.balance).toFixed(2)} · automatic reload {check.auto_reload ? 'on' : 'off'}</p>
+              <p className="text-xs text-muted">Checked {new Date(check.checked_at).toLocaleString('en-GB', { timeZone: 'America/Sao_Paulo' })} · São Paulo time</p>
+              {check.note && <p className="text-xs text-muted">{check.note}</p>}
+            </> : <p className="text-xs text-muted">No balance check saved.</p>}
+            {voiceBillingIssue(status, id) && <p className="text-xs text-attention">The provider declined a saved narration job for billing. Check its current balance before retrying.</p>}
+            <a className="text-sm text-action underline" href={url} target="_blank" rel="noreferrer">Open {name} billing</a>
+          </div>;
+        })}
+      </div>
       <p className="text-sm">OpenAI key: {status.keys.openai ? 'saved on the home server' : 'needed'} · Google key: {status.keys.google ? 'saved on the home server' : 'needed'} · ElevenLabs key: {status.keys.elevenlabs ? 'saved on the home server' : 'needed'}</p>
       <p className="text-sm">Inworld key: {status.keys.inworld ? 'saved on the home server' : 'not saved'}. Saving a key does not start generation or change the selected narration provider.</p>
       {status.preparation_model && <p className="text-xs text-muted">Lesson preparation: {status.preparation_model}{status.preparation_reasoning ? ` · ${status.preparation_reasoning} reasoning` : ''}. Live answer feedback: {status.model}.</p>}
@@ -90,6 +104,10 @@ export default function AICostSettings() {
               <option value="kokoro-local">Home computer · Kokoro · no API charge</option>
               <option value="google-gemini">Google · Gemini expressive voice</option>
             </select>
+          </label>
+          <label className="flex gap-2 text-sm">
+            <input type="checkbox" checked={draft.auto_prepare_voice} onChange={e => setDraft({ ...draft, auto_prepare_voice: e.target.checked })} />
+            Automatically prepare paid narration when opening lessons
           </label>
           {draft.voice_provider === 'inworld' && <div className="flex flex-col gap-4 rounded-xl bg-paper p-3">
             <p className="text-xs text-muted">Inworld TTS-2 Flash · billed by characters. On-Demand voice generation is estimated at US$15 per million characters. Saved recordings are reused; previews below are free.</p>

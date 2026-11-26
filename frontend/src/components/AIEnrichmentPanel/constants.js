@@ -1,4 +1,4 @@
-import { BrainCircuit, Volume2, BookMarked, Lightbulb } from 'lucide-react';
+import { BrainCircuit, BookMarked, Lightbulb } from 'lucide-react';
 
 export const TOOLS = [
   {
@@ -7,13 +7,6 @@ export const TOOLS = [
     icon: BrainCircuit,
     color: 'violet',
     description: 'Test your knowledge',
-  },
-  {
-    key: 'audio',
-    label: 'Listen',
-    icon: Volume2,
-    color: 'sky',
-    description: 'Hear a summary',
   },
   {
     key: 'terms',
@@ -33,14 +26,6 @@ export const TOOLS = [
 
 export const COLOUR = {
   violet: {
-    bg: 'bg-action-soft',
-    border: 'border-line',
-    text: 'text-action',
-    btn: 'bg-action-soft hover:bg-action-soft text-action',
-    badge: 'bg-action-soft text-action',
-    icon: 'text-action',
-  },
-  sky: {
     bg: 'bg-action-soft',
     border: 'border-line',
     text: 'text-action',

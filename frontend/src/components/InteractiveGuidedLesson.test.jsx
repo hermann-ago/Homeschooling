@@ -8,7 +8,7 @@ const api = vi.hoisted(() => ({ conversation: vi.fn(), interactiveAction: vi.fn(
 vi.mock('../api/tutor', () => ({ tutorApi: api }));
 import InteractiveGuidedLesson from './InteractiveGuidedLesson';
 
-const guide = { guide_id: 'guide-1', audio: [], sentences: [
+const guide = { guide_id: 'guide-1', audio: [{ track_id: 'saved', status: 'ready', synchronized: true }], sentences: [
   { text: 'What do you notice?', kind: 'teacher', pause_after: 'a1' }, { text: 'The next reading.' },
 ], actions: [{ id: 'a1', prompt: 'What do you notice?', end_sentence: 0, resume_index: 1 }] };
 const paused = { session_id: 's1', revision: 3, status: 'active', can_finish: false,
@@ -28,8 +28,10 @@ describe('Interactive guided lesson', () => {
     vi.clearAllMocks(); api.conversation.mockResolvedValue(structuredClone(paused));
     api.audioManifest.mockResolvedValue({ tracks: [{ index: 0, startSentence: 0, sentenceStarts: [0, 2] }] });
     api.audioPart.mockResolvedValue('blob:saved-preview');
+    vi.spyOn(window.HTMLMediaElement.prototype, 'play').mockResolvedValue();
+    vi.spyOn(window.HTMLMediaElement.prototype, 'pause').mockImplementation(() => {});
   });
-  afterEach(cleanup);
+  afterEach(() => { cleanup(); vi.restoreAllMocks(); });
   it('pauses the saved preview at a question without writing learner records', async () => {
     api.audioManifest.mockResolvedValue({ timing: 'passage', tracks: [
       { index: 0, startSentence: 0, sentenceCount: 1, timing: 'passage' },
@@ -123,14 +125,14 @@ describe('Interactive guided lesson', () => {
         activeIndex={null} onActiveIndex={() => {}} onStarted={() => {}} onFinished={() => {}} />
     </QueryClientProvider>);
     expect(screen.getByText(/Guided lesson audio saved/)).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Play' }).disabled).toBe(false);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Play' }).disabled).toBe(false));
     expect(screen.getByRole('button', { name: 'Start lesson' }).disabled).toBe(false);
     await waitFor(() => expect(container.querySelector('audio')).not.toBeNull());
     expect(api.audioManifest).toHaveBeenCalledWith('saved-recording');
     fireEvent.click(screen.getByRole('button', { name: 'Hide reading preview' }));
     expect(screen.queryByRole('button', { name: 'Play' })).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Show reading preview' }));
-    expect(screen.getByRole('button', { name: 'Play' }).disabled).toBe(false);
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Play' }).disabled).toBe(false));
     expect(api.startInteractive).not.toHaveBeenCalled();
     expect(api.interactiveAction).not.toHaveBeenCalled();
     expect(api.conversation).not.toHaveBeenCalled();

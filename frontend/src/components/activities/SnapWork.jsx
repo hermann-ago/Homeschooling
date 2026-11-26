@@ -46,6 +46,7 @@ export default function SnapWork({ onSnap, busy, holdCamera = false, label = 'Ph
     setStage('idle');
   }, [cameraError]);
   useEffect(() => { if (!showVideo) setReady(false); }, [showVideo]);
+  useEffect(() => () => { if (preview) URL.revokeObjectURL(preview); }, [preview]);
   // Once the tutor has finished reading, the camera opens by itself: once, and never after the child turned it off.
   useEffect(() => {
     if (!live || holdCamera || opened.current || acted.current) return;
@@ -77,7 +78,7 @@ export default function SnapWork({ onSnap, busy, holdCamera = false, label = 'Ph
     shot.canvas.toBlob((blob) => {
       if (!blob) { setError('The picture could not be taken. Please try again.'); setStage('camera'); return; }
       file.current = new File([blob], `work-${Date.now()}.jpg`, { type: 'image/jpeg' });
-      setPreview(shot.canvas.toDataURL('image/jpeg', 0.6));
+      setPreview(URL.createObjectURL(blob));
       setStage(shot.blurry ? 'blurry' : 'taken');
     }, 'image/jpeg', 0.9);
   };

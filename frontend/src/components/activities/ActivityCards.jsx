@@ -1,31 +1,7 @@
-import { useEffect, useId, useRef, useState } from 'react';
 import clsx from 'clsx';
 import { Button } from '../../ui';
-import { beginNarration, registerNarrator } from '../../utils/narration';
 import { activityDefinition, responseStage } from './registry';
 import VideoLesson from './VideoLesson';
-
-export function ReadAloudButton({ text, language = 'en-US', disabled }) {
-  const id = useId();
-  const [speaking, setSpeaking] = useState(false);
-  const available = typeof window !== 'undefined' && window.speechSynthesis && typeof SpeechSynthesisUtterance !== 'undefined';
-  const speakingRef = useRef(false);
-  useEffect(() => registerNarrator(id, () => {
-    if (speakingRef.current) window.speechSynthesis?.cancel();
-    speakingRef.current = false; setSpeaking(false);
-  }), [id]);
-  if (!available || !text) return null;
-  return <Button size="sm" variant="quiet" disabled={disabled} onClick={() => {
-    if (speakingRef.current) {
-      window.speechSynthesis.cancel(); speakingRef.current = false; setSpeaking(false); return;
-    }
-    beginNarration(id);
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = language;
-    utterance.onend = utterance.onerror = () => { speakingRef.current = false; setSpeaking(false); };
-    speakingRef.current = true; setSpeaking(true); window.speechSynthesis.speak(utterance);
-  }}>{speaking ? 'Stop reading aloud' : 'Read aloud'}</Button>;
-}
 
 function NumberLine({ visual }) {
   const minimum = Number(visual.minimum ?? 0);
@@ -78,7 +54,7 @@ function VisualAid({ visual, onSource }) {
 const teacherWords = (activity) => ['introduce', 'close_lesson'].includes(activity.kind)
   || (activity.kind === 'explain_or_observe' && activity.origin !== 'required_book');
 
-export default function ActivityCard({ activity, language, busy, onEvent, onSource, renderReading, renderSpokenText, state, readOnly = false, docked = false }) {
+export default function ActivityCard({ activity, busy, onEvent, onSource, renderReading, renderSpokenText, state, readOnly = false, docked = false }) {
   const content = activity.content || {};
   // Text the tutor is reading aloud marks the sentence being spoken.
   const spoken = (text) => (!readOnly && renderSpokenText?.(activity, text)) || text;
@@ -134,6 +110,6 @@ export default function ActivityCard({ activity, language, busy, onEvent, onSour
     </>}
     {prompt && prompt !== content.text && <p className="font-semibold whitespace-pre-wrap">{spoken(prompt)}</p>}
     {!docked && content.prompt && prompt && content.prompt !== prompt && <p className="text-sm text-muted">Original question: {content.prompt}</p>}
-    {!readOnly && !docked && definition.family !== 'reading' && <ReadAloudButton text={[...new Set([content.text, prompt].filter(Boolean))].join('\n')} language={language} disabled={busy} />}
+
   </div>;
 }

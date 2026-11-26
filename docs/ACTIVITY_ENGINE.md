@@ -46,7 +46,7 @@ Spelling, handwriting, diagrams and written methods require photo evidence or pa
 
 Assessment inputs, provider selection and request identity are frozen. Provider work runs outside database transactions and global lesson locks. Failed or uncertain requests preserve the response and spending reservation; retries reuse the saved job. Original attempts are retained. Assistance is snapshotted when each response is captured, so later help does not rewrite an earlier answer's independence.
 
-One narration controller coordinates reading, prompts and feedback. Explicit breaks/help save the pending activity and cursor. Recordings resume at the saved offset. Device speech may replay the unfinished sentence. Abrupt browser/device failure can lose the last uncheckpointed audio fragment; committed work is preserved. Listening-only replay does not answer or complete activities.
+One narration controller coordinates reading, prompts and feedback. Explicit breaks/help save the pending activity and cursor. Recordings resume at the saved offset. Sections without a saved recording remain readable on screen. Abrupt browser/device failure can lose the last uncheckpointed audio fragment; committed work is preserved. Listening-only replay does not answer or complete activities.
 
 Schema version 2 adds interactions, responses, drafts, ordered events and durable jobs. Ordinary store backups and isolated test-mode stores include these tables. Job/context material is teacher-only and excluded from general exports. Legacy guides are adapted without regenerating recordings or changing historical answers. Semantic activity normalization happens once per pinned session; raw database column addition alone does not declare legacy work understood.
 

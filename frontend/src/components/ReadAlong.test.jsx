@@ -100,7 +100,8 @@ describe('ReadAlong', () => {
   it('explains a missing recording and offers preparation beside the voice controls', () => {
     const prepare = vi.fn();
     const { rerender } = render(<ReadAlong passage={passage} tracks={[]} onActiveIndex={vi.fn()} voiceSetup={<button onClick={prepare}>Create recording</button>} />);
-    expect(screen.getByRole('option', { name: 'Device voice' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'No recording yet' })).toBeTruthy();
+    expect(screen.queryByRole('option', { name: 'Device voice' })).toBeNull();
     expect(screen.getByText('This guided lesson has no saved voice recording yet.')).toBeTruthy();
     expect(prepare).not.toHaveBeenCalled();
     expect(api.audioManifest).not.toHaveBeenCalled();
@@ -112,10 +113,10 @@ describe('ReadAlong', () => {
     expect(screen.getByRole('option', { name: 'Achird' })).toBeTruthy();
   });
 
-  it('selects a newly prepared recording when device speech was only a temporary fallback', async () => {
+  it('selects a newly prepared recording from an old device-speech cursor', async () => {
     const props = { passage, activeIndex: 0, onActiveIndex: vi.fn(), savedCursor: { track_id: 'device', sentence_index: 0 }, externalControls: true };
     const { rerender } = render(<ReadAlong {...props} tracks={[]} />);
-    expect(screen.getByLabelText('Voice').value).toBe('device');
+    expect(screen.getByLabelText('Voice').value).toBe('');
     rerender(<ReadAlong {...props} tracks={[{ track_id: 'google-ready', voice: 'Achird', status: 'ready', synchronized: true, preferred: true }]} />);
     await waitFor(() => expect(screen.getByLabelText('Voice').value).toBe('google-ready'));
     expect(api.audioManifest).toHaveBeenCalledWith('google-ready');
@@ -128,15 +129,12 @@ describe('ReadAlong', () => {
     ]} />);
     await waitFor(() => expect(api.audioManifest).toHaveBeenCalledWith('local'));
     expect(screen.getByRole('option', { name: 'Home voice · Michael' }).selected).toBe(true);
-    expect(screen.getByRole('option', { name: 'Achird (includes device voice)' })).toBeTruthy();
+    expect(screen.getByRole('option', { name: 'Achird (some passages text-only)' })).toBeTruthy();
   });
 
-  it('plays a refused passage with device speech then resumes saved audio without a provider request', async () => {
-    const spoken = [];
-    vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(text) { this.text = text; } });
-    Object.defineProperty(window, 'speechSynthesis', { configurable: true, value: {
-      cancel: vi.fn(), speak: (utterance) => { spoken.push(utterance); utterance.onstart?.(); },
-    } });
+  it('keeps a refused passage text-only and resumes saved audio when asked', async () => {
+    const speak = vi.fn();
+    vi.stubGlobal('speechSynthesis', { speak });
     api.audioManifest.mockResolvedValue({ timing: 'passage', fallback_parts: 1, tracks: [
       { index: 0, startSentence: 0, sentenceCount: 1, timing: 'passage', duration: 2 },
       { index: 1, startSentence: 1, sentenceCount: 1, timing: 'device', fallback: true, duration: 0 },
@@ -146,11 +144,11 @@ describe('ReadAlong', () => {
     await waitFor(() => expect(container.querySelector('audio')).not.toBeNull());
     fireEvent.play(container.querySelector('audio'));
     fireEvent.ended(container.querySelector('audio'));
-    await waitFor(() => expect(spoken).toHaveLength(1));
-    expect(spoken[0].text).toBe('Second sentence.');
+    await screen.findByText('No recorded audio for this passage');
+    expect(speak).not.toHaveBeenCalled();
     expect(api.audioPart).toHaveBeenCalledTimes(1);
-    expect(screen.getByText('Second sentence.').getAttribute('aria-current')).toBe('true');
-    act(() => spoken[0].onend());
+    expect(screen.getByRole('button', { name: 'Play' }).disabled).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Continue to next recording' }));
     await waitFor(() => expect(api.audioPart).toHaveBeenCalledWith('mixed', 2));
     expect(api.audioPart).toHaveBeenCalledTimes(2);
   });
@@ -180,13 +178,13 @@ describe('ReadAlong', () => {
     expect(screen.getByText('Third sentence.').getAttribute('aria-current')).toBe('true');
   });
 
-  it('seeks from a device passage back to a recording using the target passage boundary', async () => {
+  it('seeks from a text-only passage back to a recording using the target passage boundary', async () => {
     api.audioManifest.mockResolvedValue({ timing: 'passage', fallback_parts: 1, tracks: [
       { index: 0, startSentence: 0, sentenceCount: 1, timing: 'device', fallback: true, duration: 0, sentenceStarts: null },
       { index: 1, startSentence: 1, sentenceCount: 2, timing: 'passage', duration: 5, sentenceStarts: null },
     ] });
     const { container } = render(<Harness tracks={[{ track_id: 'mixed-seek', status: 'ready', synchronized: true }]} />);
-    await screen.findByText(/Some passages use device voice/);
+    await screen.findByText(/Some passages have no saved recording/);
     expect(api.audioPart).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText('Third sentence.'));
     await waitFor(() => expect(api.audioPart).toHaveBeenCalledWith('mixed-seek', 1));
@@ -263,34 +261,6 @@ describe('ReadAlong', () => {
     fireEvent.timeUpdate(container.querySelector('audio'));
     expect(onAction).toHaveBeenCalledWith('a1', 2);
     expect(screen.getByRole('button', { name: 'Play' }).disabled).toBe(true);
-  });
-
-  it('device speech stops at a student action and resumes only on an explicit continue', async () => {
-    const spoken = [];
-    vi.stubGlobal('SpeechSynthesisUtterance', class { constructor(text) { this.text = text; } });
-    Object.defineProperty(window, 'speechSynthesis', { configurable: true, value: {
-      cancel: vi.fn(), speak: (utterance) => { spoken.push(utterance); utterance.onstart?.(); },
-    } });
-    const reached = vi.fn();
-    const guided = { sentences: [{ text: 'Read this.' }, { text: 'What do you notice?', kind: 'teacher', pause_after: 'a1' }, { text: 'Continue reading.' }] };
-    function Student() {
-      const [index, setIndex] = useState(null);
-      const [blocked, setBlocked] = useState(false);
-      const [resume, setResume] = useState(0);
-      return <><ReadAlong passage={guided} tracks={[]} activeIndex={index} onActiveIndex={setIndex} disabled={blocked}
-        pendingActions={['a1']} onAction={(id, next) => { reached(id, next); setBlocked(true); }} resumeToken={resume} />
-        <button onClick={() => { setBlocked(false); setIndex(2); setResume((r) => r + 1); }}>Continue lesson</button></>;
-    }
-    render(<Student />);
-    fireEvent.click(screen.getByRole('button', { name: 'Play' }));
-    act(() => spoken[0].onend());
-    act(() => spoken[1].onend());
-    expect(reached).toHaveBeenCalledWith('a1', 2);
-    expect(spoken).toHaveLength(2);
-    expect(screen.getByRole('button', { name: 'Play' }).disabled).toBe(true);
-    fireEvent.click(screen.getByRole('button', { name: 'Continue lesson' }));
-    expect(spoken).toHaveLength(3);
-    expect(spoken[2].text).toBe('Continue reading.');
   });
 
   it('a recorded part ending at an action does not automatically load the next part', async () => {

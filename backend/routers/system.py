@@ -47,6 +47,7 @@ class AISettingsRequest(BaseModel):
     elevenlabs_voice_pt: str | None = Field(default=None, pattern=r'^[A-Za-z0-9_-]{10,100}$')
     elevenlabs_learner_voices: list[LearnerNarrator] | None = Field(default=None, max_length=20)
     aligned_voice_blocks: bool | None = None
+    auto_prepare_voice: bool | None = None
     local_voice_en: Literal["am_michael", "af_heart"] | None = None
     local_voice_pt: Literal["pf_dora", "pm_alex"] | None = None
     pilot_passed: bool = False
@@ -100,6 +101,7 @@ def ai_status():
                           for row in tts.get('elevenlabs_learner_voices', [])],
                       "google_enabled": tts.get("enabled", False), "local_available": local_audio.available(ctx),
                       "aligned_blocks": bool(tts.get('aligned_blocks')),
+                      "auto_prepare": bool(tts.get("auto_prepare", True)),
                       "alignment_languages": [lang for lang in narration_alignment.ASSETS if narration_alignment.available(ctx, lang)],
                       "local_voice_en": local_audio.narrator(ctx, "en-US"),
                       "local_voice_pt": local_audio.narrator(ctx, "pt-BR")},
@@ -119,9 +121,9 @@ class ProviderBalanceCheck(BaseModel):
 
 
 @router.put("/ai/balances/{provider}", dependencies=[Depends(require_family), Depends(require_host)])
-def save_provider_balance(provider: Literal["openai", "google"], payload: ProviderBalanceCheck):
+def save_provider_balance(provider: Literal["openai", "google", "inworld"], payload: ProviderBalanceCheck):
     """Dated portal observations; never alter allowances, usage or provider billing."""
-    if payload.currency != ("USD" if provider == "openai" else "BRL"):
+    if payload.currency != ("BRL" if provider == "google" else "USD"):
         raise HTTPException(400, "Keep each provider balance in its original billing currency")
     ctx = context()
     checks = {**ctx.config.get("provider_balances", {}), provider: {
@@ -183,6 +185,8 @@ def ai_settings(payload: AISettingsRequest):
         voice_settings["provider"] = payload.voice_provider
     if payload.aligned_voice_blocks is not None:
         voice_settings['aligned_blocks'] = payload.aligned_voice_blocks
+    if payload.auto_prepare_voice is not None:
+        voice_settings['auto_prepare'] = payload.auto_prepare_voice
     for key in ("local_voice_en", "local_voice_pt", "elevenlabs_enabled", "elevenlabs_voice_en", "elevenlabs_voice_pt"):
         if getattr(payload, key) is not None:
             voice_settings[key] = getattr(payload, key)

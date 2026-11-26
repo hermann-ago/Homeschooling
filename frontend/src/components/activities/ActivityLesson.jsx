@@ -175,10 +175,12 @@ export default function ActivityLesson({ sessionId, language = 'en-US', onState,
   useEffect(() => { callbacks.current = { onState, onPauseNarration, onContinue, getNarrationCursor }; }, [onState, onPauseNarration, onContinue, getNarrationCursor]);
   const queue = useRef(Promise.resolve());
   const sending = useRef(false);
+  const uploadingSnap = useRef(false);
   const pendingKey = storageKey(sessionId, 'pending');
   const update = useCallback((next, background = false) => {
     if (!next) return;
     const before = stateRef.current;
+    if (background && before && next.revision < before.revision) return;
     const samePlace = background && before && before.active_activity?.id === next.active_activity?.id
       && before.active_activity?.interaction?.id === next.active_activity?.interaction?.id && Boolean(before.on_break) === Boolean(next.on_break);
     stateRef.current = next; setState(next);
@@ -291,17 +293,41 @@ export default function ActivityLesson({ sessionId, language = 'en-US', onState,
     finally { setBusy(false); }
   };
   const snap = async (file) => {
+    const initial = stateRef.current;
+    const activity = initial?.active_activity;
+    if (!activity || sending.current || uploadingSnap.current) return false;
+    if (readSaved(pendingKey)) {
+      setProblem('Recover the saved action below before starting another action.');
+      return false;
+    }
+    const interactionId = activity.interaction?.id;
+    const matches = (state) => state?.active_activity?.id === activity.id
+      && state.active_activity.interaction?.id === interactionId;
+    const attach = (revision) => tutorApi.attachWork(sessionId, revision, file, activity.id);
+    uploadingSnap.current = true;
     callbacks.current.onPauseNarration?.();
     try {
-      const attach = () => tutorApi.attachWork(sessionId, stateRef.current.revision, file, stateRef.current.active_activity.id);
       let saved;
-      try { saved = await attach(); } catch (error) {
-        if (error.status !== 409 || !await refresh()) throw error;
-        saved = await attach();
+      try {
+        saved = await attach(initial.revision);
+      } catch (error) {
+        if (error.status !== 409) throw error;
+        const latest = await refresh();
+        if (!matches(latest)) throw error;
+        saved = await attach(latest.revision);
       }
-      await refresh();
-      return Boolean(await event('snap_work', { evidence_ids: [saved.evidence_id || saved.id] }));
+      const latest = stateRef.current;
+      if (!matches(latest)) {
+        setProblem('The photo was saved to the previous exercise. Review the current exercise before continuing.');
+        return false;
+      }
+      // The upload already returns the saved revision. Only a conflict needs a full reload.
+      return Boolean(await execute({ operation_id: operationId(),
+        expected_revision: Math.max(latest.revision, saved.revision ?? latest.revision),
+        activity_id: activity.id, interaction_id: interactionId,
+        type: 'snap_work', payload: { evidence_ids: [saved.evidence_id || saved.id] } }));
     } catch (error) { setProblem(clean(error)); return false; }
+    finally { uploadingSnap.current = false; }
   };
   if (!state) return <section className="p-4" aria-label="Tutor activities">{problem ? <><p role="alert" className="text-problem">{problem}</p><Button size="sm" onClick={refresh}>Try opening the lesson again</Button></> : <p role="status">Opening your saved lesson…</p>}</section>;
   const activity = state.active_activity;

@@ -11,6 +11,7 @@ import { toPhysicalPage } from './pdfAnnotations/annotationGeometry';
 import { followScroll, highlightItemIndices, sentenceForItem } from '../utils/readAlong';
 import { useConfirm } from '../ui/useFeedback';
 import { printLessonPages } from '../utils/printLessonPages';
+import { pdfDocumentOptions } from '../utils/pdfDocumentOptions';
 import { pauseNarration } from '../utils/narration';
 import LessonPrintDialog from './LessonPrintDialog';
 
@@ -294,6 +295,7 @@ const initialFit = () => (typeof window !== 'undefined' && window.innerWidth < 6
         {pdfFile && viewportWidth > 0 && (
           <Document
             file={pdfFile}
+            options={pdfDocumentOptions}
             loading="Loading PDF..."
             onLoadError={(loadError) => setPdfError(loadError.message)}
           >
