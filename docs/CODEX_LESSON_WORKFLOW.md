@@ -52,7 +52,12 @@ creates student answers, completion, mastery or a pretend lesson session.
    then says so under READ-ALONG BOOK), finish with that short choice quiz after
    the last reading; otherwise add no quiz. Ordinary curriculum textbooks and
    workbooks retain their required exercises. Answer actual learner questions.
-5. Validate, fix any findings, then import through the normal server workflow:
+5. Before approving the script, compare every book-work instruction and its
+   answer format with the assigned page. Account for each required response
+   using the space, marks or other evidence the printed exercise calls for.
+   Keep any added discussion separate so a photo of the printed work is enough
+   to complete its check. Apply the exercise and evidence rows of the lesson
+   eval rubric, then validate and import through the normal server workflow:
 
    ```powershell
    backend/venv/Scripts/python.exe backend/tools/lesson_workflow.py validate --packet tmp/lesson-1689/packet.json --script tmp/lesson-1689/script.json

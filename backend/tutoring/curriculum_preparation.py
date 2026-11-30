@@ -47,8 +47,9 @@ def snapshot(ctx, topic, jobs=None, voice_jobs=None):
     audio={'status':'missing'}
     if guide:
         tracks=ctx.tutor.audio_tracks(topic,guide,only=guide['passage_sha256'])
-        advanced=[t for t in tracks if t['provider'] in ('google-gemini','elevenlabs','inworld') and t['synchronized'] and t['status']=='ready'
-                  and (t['provider'] != 'elevenlabs' or t.get('preferred'))]
+        advanced=[t for t in tracks if t['provider'] in ('google-gemini','elevenlabs','inworld','kokoro-local')
+                  and t['synchronized'] and t['status']=='ready'
+                  and (t['provider'] not in ('elevenlabs','kokoro-local') or t.get('preferred'))]
         advanced.sort(key=lambda t: (not t.get('preferred'), t['provider'] != ctx.config.get('tts', {}).get('provider', 'google-gemini')))
         full=next((t for t in advanced if not t.get('fallback_parts') and t.get('job_status')!='ready_with_fallback'),None)
         chosen=(latest or {}).get('audio_provider')

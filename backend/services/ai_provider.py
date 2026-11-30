@@ -9,7 +9,7 @@ import uuid
 import hashlib
 import threading
 import request_context
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from decimal import Decimal
 
@@ -170,6 +170,22 @@ class AIService:
         if provider == "google":
             return provider, GOOGLE_TEXT_MODEL
         raise ValueError("Choose a supported teaching provider in Settings")
+
+    @property
+    def photo_model(self):
+        return self.settings.get("photo_model", "balanced")
+
+    def photo_selection(self, *, keyed_numbers=False):
+        """Choose the reader for a new photo job before saving its request."""
+        provider, model = self.selection()
+        if provider == "openai":
+            quick = self.photo_model == "luna" or (self.photo_model == "balanced" and keyed_numbers)
+            model = DEFAULT_MODEL if quick else PREPARATION_MODEL
+        return provider, model
+
+    def photo_reader(self, model):
+        """Recover the saved reader even if the household's preference changed."""
+        return self.reading_handwriting() if model == PREPARATION_MODEL else nullcontext()
 
     @contextmanager
     def preparing_lesson(self):
@@ -418,6 +434,10 @@ class AIService:
                       "reasoning": {"effort": "low" if _reading_handwriting.get() else PREPARATION_REASONING if model == PREPARATION_MODEL else
                           "low" if (category == "teaching" and (images or pdf)) or (category == "books" and pdf) else "none"},
                       "max_output_tokens": max_output, "store": False}
+            if images and schema and schema.__name__ in ("PhotoCheckReplyExact", "NumberPhotoReplyExact"):
+                # A fresh photo changes this request each time. With no reusable breakpoint,
+                # explicit mode avoids paying to write the unique prompt and image to cache.
+                body["prompt_cache_options"] = {"mode": "explicit"}
             if schema:
                 body["text"] = {"format": {"type": "json_schema", "name": schema.__name__, "strict": True,
                                            "schema": strict_schema(schema)}}

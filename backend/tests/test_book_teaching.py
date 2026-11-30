@@ -86,3 +86,46 @@ def test_read_along_chapters_end_with_a_short_choice_quiz():
         assigned.model_validate({**script, 'turns': [quiz, read]})
     with pytest.raises(ValueError):
         assigned.model_validate({**script, 'turns': [read, {**quiz, 'response': {'format': 'text'}}]})
+
+
+@pytest.mark.parametrize('language,prompt,directions,spoken', [
+    ('en-US', 'Complete the problems.\n\n7,000,000 − 5,347,501\n32,461,084 + 41,372,407', None,
+     ['Complete the problems.']),
+    ('en-US', 'Solve in the book: 85 − 32 = ____.', None, ['Solve in the book:']),
+    ('en-US', 'Round to the nearest 100.\n\n51,487 | ____', None, ['Round to the nearest 100.']),
+    ('en-US', 'Draw a picture to represent the mixed number 4 4/6.', 'Draw a picture', ['Draw a picture']),
+    ('pt-BR', 'A = 2 3/6\nB = 1 5/6', None, ['Faça o exercício que aparece na página.']),
+    ('en-US', '82 − 29', '', ['Do the exercise shown on the page.']),
+    ('en-US', 'What did the children buy for $3?', None, ['What did the children buy for $3?']),
+])
+def test_workbook_directions_have_their_own_recorded_range(language, prompt, directions, spoken):
+    passage = {'sentences': [{'text': 'There were 14 apples.'}, {'text': '4 + 5 = 9'}]}
+    context = {'visual_source': {'pages': [{'document_id': 1, 'page': 5, 'role': 'assigned_reading'}]}}
+    script = {'welcome': 'Ready to start?', 'closing': 'We are done.', 'turns': [
+        {'type': 'read', 'first': 0, 'last': 1},
+        {'type': 'say', 'text': 'Example: 2 + 3 = 5.'},
+        {'type': 'book_work', 'document_id': 1, 'page': 5, 'prompt': prompt, 'spoken_directions': directions},
+        {'type': 'ask', 'purpose': 'reasoning', 'prompt': 'Why might we use 10?'},
+    ]}
+    plan = page_script.compile_script(script, passage, context, language)
+    built = guide.build(passage['sentences'], plan, faithful=True)
+    start, last = built['activities'][3]['start_sentence'], built['activities'][3]['end_sentence']
+    assert [sentence['text'] for sentence in built['sentences'][start:last + 1]] == spoken
+    assert built['sentences'][last]['pause_after'] == built['activities'][3]['id']
+    assert built['actions'][0]['prompt'] == built['activities'][3]['content']['prompt'] == prompt
+    assert built['sentences'][last + 1]['text'] == 'Why might we use 10?'
+    assert [s['text'] for s in built['sentences'] if s['kind'] == 'book'] == ['There were 14 apples.', '4 + 5 = 9']
+    assert built['sentences'][start - 1]['text'] == 'Example: 2 + 3 = 5.'
+    if spoken != [prompt]:
+        assert built['activities'][3]['narration'].splitlines()[0] == spoken[0]
+
+
+def test_workbook_spoken_directions_cannot_add_words_to_the_exercise():
+    passage = {'sentences': [{'text': 'Read the heading.'}]}
+    context = {'visual_source': {'pages': [{'document_id': 1, 'page': 5, 'role': 'assigned_reading'}]}}
+    script = {'welcome': 'Ready to start?', 'closing': 'We are done.', 'turns': [
+        {'type': 'book_work', 'document_id': 1, 'page': 5, 'prompt': 'Calculate: 84 − 13.',
+         'spoken_directions': 'Start with the answer.'},
+    ]}
+    with pytest.raises(ValueError, match='opening words'):
+        page_script.compile_script(script, passage, context, 'en-US')

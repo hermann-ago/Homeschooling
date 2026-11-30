@@ -9,11 +9,14 @@ never owed in a later lesson. An unsure reading is "couldn't read", not wrong.
 import hashlib
 import json
 import logging
+import re
 import threading
 from contextlib import nullcontext
 from typing import Literal
 
 from pydantic import BaseModel, Field
+
+from services.ai_provider import DEFAULT_MODEL
 
 from .service import TutorConflict, TutorError
 
@@ -37,6 +40,72 @@ class CheckedWork(BaseModel):
 
 class PhotoCheckReply(BaseModel):
     items: list[CheckedWork] = Field(max_length=40)
+
+
+class ReadNumberWork(BaseModel):
+    item_id: str
+    answer: str = Field(max_length=4000)
+    uncertain: bool
+
+
+class NumberPhotoReply(BaseModel):
+    items: list[ReadNumberWork] = Field(max_length=40)
+
+
+def _whole_number(text, language):
+    separator = '.' if language.lower().startswith('pt') else ','
+    pattern = rf'0|[1-9][0-9]{{0,11}}|[1-9][0-9]{{0,2}}(?:{re.escape(separator)}[0-9]{{3}}){{1,3}}'
+    if re.fullmatch(pattern, text):
+        return text.replace(separator, '')
+    return None
+
+
+def number_keys(tasks, language='en-US'):
+    """A literal list of whole-number final answers can be graded without a model."""
+    keys = {}
+    for task in tasks:
+        key = task.get('teacher_key') or {}
+        expected = key.get('answer_items') if isinstance(key, dict) else None
+        if (task['evidence'] != 'answer' or task.get('require_reasoning')
+                or task.get('answer_format') not in ('text', 'blanks')
+                or not isinstance(expected, list) or not 1 <= len(expected) <= 30
+                or any(not isinstance(value, str) or _whole_number(value, language) is None for value in expected)
+                or key.get('answer_key') not in {separator.join(expected) for separator in (', ', '; ', '\n')}):
+            return {}
+        keys[task['item_id']] = expected
+    return keys
+
+
+def _number_prompt(snapshot):
+    keys = snapshot['number_keys']
+    locations = [{'item_id': task['item_id'], 'exercise': task['prompt'],
+                  'answers_expected': len(keys[task['item_id']])} for task in snapshot['tasks']]
+    return ("Copy the child's written final answers from the photo. The exercise descriptions only identify "
+            "which written answers to look for. Never solve the problems, copy printed numbers, guess at unclear "
+            "digits, or borrow from neighboring problems. In answer, put one handwritten number on each line "
+            "in exercise order. Empty answer means no answer visible. Set uncertain if a digit or the order "
+            "is unclear or you cannot tell which marks belong to the child. Return each item_id once.\n"
+            + json.dumps(locations, ensure_ascii=False))
+
+
+def _settle_number(snapshot, item, language):
+    answer = item['answer'].strip()
+    expected = snapshot['number_keys'][item['item_id']]
+    observed = [_whole_number(line.strip(), language) for line in answer.splitlines()]
+    pt = language.lower().startswith('pt')
+    if item['uncertain'] or answer and (len(observed) != len(expected) or None in observed):
+        result = 'Unreadable'
+        feedback = 'Um adulto pode conferir os números na foto.' if pt else 'A grown-up can check the numbers in this photo.'
+    elif not answer:
+        result = 'Unanswered'
+        feedback = 'Não encontrei a resposta nesta foto.' if pt else 'I couldn’t find the answer in this photo.'
+    elif observed == [_whole_number(value, language) for value in expected]:
+        result = 'Correct'
+        feedback = 'Isso mesmo!' if pt else 'You got it!'
+    else:
+        result = 'Not yet'
+        feedback = 'Confira os números que você escreveu.' if pt else 'Take another look at the numbers you wrote.'
+    return {**item, 'result': result, 'feedback': feedback}
 
 
 def hands_on(action):
@@ -136,6 +205,7 @@ def _task(engine, tx, action):
         'original_question': original_refs(action),
         'pages': sorted({r['page'] for r in action.get('source_refs') or [] if r.get('page')}),
         'answer_format': content.get('answer_format', 'text'),
+        'require_reasoning': bool(content.get('require_reasoning')),
         'evidence': 'marks' if hands_on(action) else content.get('evidence_requirement', 'answer'),
         'choices': [c.get('label') for c in content.get('choices') or []],
         'blanks': [b.get('label') for b in content.get('blanks') or []],
@@ -202,10 +272,17 @@ def apply(engine, tx, session, action, interaction, event, payload, operation_id
             images.append({k: e[k] for k in ('file_path', 'sha256', 'mime_type', 'size_bytes')})
         if sum(i['size_bytes'] or 0 for i in images) > MAX_BYTES:
             raise TutorError('Use smaller photos, up to 12 MB together')
-        group = engine._section_group(tx, session, action)
+        single_item = payload.get('single_item', False)
+        if not isinstance(single_item, bool):
+            raise TutorError('Choose one exercise or the whole photo group')
+        group = [action] if single_item else engine._photo_group(tx, session, action)
         tasks = [_task(engine, tx, a) for a in group]
-        with engine.ctx.ai.reading_handwriting():
-            provider, model = engine.ctx.ai.selection()
+        topic = tx.get('topics', action['topic_id'])
+        language = topic.get('language') or 'en-US'
+        keys = number_keys(tasks, language) if len(images) == 1 else {}
+        provider, model = engine.ctx.ai.photo_selection(keyed_numbers=bool(keys))
+        if provider != 'openai' or model != DEFAULT_MODEL:
+            keys = {}
         identity = 'photo-check-' + hashlib.sha256(json.dumps([session['id'], operation_id]).encode()).hexdigest()[:32]
         interactions = {}
         for item in group:
@@ -217,7 +294,8 @@ def apply(engine, tx, session, action, interaction, event, payload, operation_id
             'activity_id': action['action_id'], 'interaction_id': interaction['id'], 'kind': 'photo_check', 'status': 'queued',
             'input_snapshot': json.loads(json.dumps({'order': len(_jobs(tx, session['id'])) + 1,
                 'items': [a['action_id'] for a in group], 'interactions': interactions,
-                'evidence_ids': ids, 'images': images, 'tasks': tasks, 'provider': provider, 'model': model}, default=str))})
+                'evidence_ids': ids, 'images': images, 'tasks': tasks, 'provider': provider, 'model': model,
+                **({'number_keys': keys, 'number_language': language} if keys else {})}, default=str))})
         engine._continue(tx, session, engine._action(tx, session['id'], action['action_id']),
                          tx.get('activity_interactions', interaction['id']))
         return
@@ -293,22 +371,30 @@ def run(engine, job_id):
         return
     snapshot, session_id = job['input_snapshot'], job['session_id']
     try:
+        numeric = bool(snapshot.get('number_keys'))
         if not snapshot.get('prompt'):  # Frozen once, so a retry sends the identical request.
-            snapshot = {**snapshot, 'prompt': _prompt(engine, job)}
+            prompt = _number_prompt(snapshot) if numeric else _prompt(engine, job)
+            snapshot = {**snapshot, 'prompt': prompt}
         with engine.db.transaction(kind='activity.photo_check_claim') as tx:
             tx.update('activity_jobs', job_id, {'status': 'checking', 'input_snapshot': snapshot})
         job = {**job, 'input_snapshot': snapshot}
         images = [(engine.ctx.file_bytes(i['file_path'], i['sha256']), i['mime_type']) for i in snapshot['images']]
         playback = engine.db.get('lesson_playback', session_id)
         scope = engine.ctx.ai.scoped(playback['generation_scope_id']) if playback.get('generation_scope_id') else nullcontext()
-        with scope, engine.ctx.ai.identified(job_id), engine.ctx.ai.reading_handwriting():
+        reading = engine.ctx.ai.photo_reader(snapshot['model'])
+        with scope, engine.ctx.ai.identified(job_id), reading:
             if tuple(engine.ctx.ai.selection()) != (snapshot['provider'], snapshot['model']):
                 raise TutorConflict('The photo reader changed; take the photo again')
             reply = engine.ctx.ai.generate(snapshot['prompt'], images=images,
-                schema=exact_schema(PhotoCheckReply, snapshot['items']), instructions=SERVER_TUTOR_RULES, max_output=12000)
+                schema=exact_schema(NumberPhotoReply if numeric else PhotoCheckReply, snapshot['items']),
+                instructions='' if numeric else SERVER_TUTOR_RULES, max_output=4096 if numeric else 12000)
+        if numeric:
+            items = [_settle_number(snapshot, item, snapshot['number_language']) for item in reply['items']]
+        else:
+            items = [_settle(snapshot, item) for item in reply['items']]
         with engine.lock(session_id):
             with engine.db.transaction(kind='activity.photo_check_result') as tx:
-                _save(engine, tx, job, [_settle(snapshot, item) for item in reply['items']])
+                _save(engine, tx, job, items)
     except Exception as exc:
         logger.exception('Photo check %s failed', job_id)
         no_credit = getattr(exc, 'code', None) == 'provider_quota'

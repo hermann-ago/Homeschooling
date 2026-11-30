@@ -33,6 +33,7 @@ class InworldLearnerNarrator(BaseModel):
 
 class AISettingsRequest(BaseModel):
     provider: str = "openai"
+    photo_model: Literal["luna", "balanced", "sol"] | None = None
     teaching_usd: float = Field(3, ge=0, le=100)
     books_usd: float = Field(2, ge=0, le=100)
     voice_usd: float = Field(2, ge=0, le=100)
@@ -81,6 +82,7 @@ def ai_status():
              "status": j["status"], "error": j["error"]} for j in ctx.store.all("book_imports")
             if j["status"] in ("failed", "waiting", "queued", "running")]
     return {"provider": provider, "model": model, "spending_policy": "tracking_only",
+            "photo_model": ctx.ai.photo_model,
             "preparation_model": PREPARATION_MODEL if provider == 'openai' else model,
             "preparation_reasoning": PREPARATION_REASONING if provider == 'openai' else None,
             "keys": {p: bool(ctx.ai.key(p)) for p in ("openai", "google", "elevenlabs", "inworld")},
@@ -190,8 +192,10 @@ def ai_settings(payload: AISettingsRequest):
     for key in ("local_voice_en", "local_voice_pt", "elevenlabs_enabled", "elevenlabs_voice_en", "elevenlabs_voice_pt"):
         if getattr(payload, key) is not None:
             voice_settings[key] = getattr(payload, key)
-    ctx.config.update(ai={**ctx.ai.settings, "provider": payload.provider, "spending_policy": "tracking_only"},
-                      tts=voice_settings)
+    teaching_settings = {**ctx.ai.settings, "provider": payload.provider, "spending_policy": "tracking_only"}
+    if payload.photo_model is not None:
+        teaching_settings["photo_model"] = payload.photo_model
+    ctx.config.update(ai=teaching_settings, tts=voice_settings)
     return ai_status()
 
 

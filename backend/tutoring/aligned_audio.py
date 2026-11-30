@@ -222,12 +222,21 @@ def generate(ctx, topic, passage, *, voice='Achird', rate=.9, language='en-US', 
         return _generate(ctx, topic, passage, voice, rate, language, dry_run, purpose, maximum_usd, repair_block,retry_missing)
 
 
+def spoken_text(text, language):
+    from .speech_text import say_math, say_numeric_abbreviations
+
+    # A standalone editorial ellipsis marks an omitted excerpt. Give it a
+    # short spoken cue so the original reader position has a real timestamp.
+    if text.strip() in ('(...)', '(…)'):
+        return 'Trecho omitido.' if language == 'pt-BR' else 'Excerpt omitted.'
+    return alignment.speak_decimals(say_math(say_numeric_abbreviations(text, language), language), language)
+
+
 def _generate(ctx, topic, passage, voice, rate, language, dry_run, purpose, maximum_usd, repair_block,retry_missing=False):
-    from .speech_text import say_grouped_integers, say_marked_syllables, say_math, say_printed_number
+    from .speech_text import say_grouped_integers, say_marked_syllables, say_printed_number
 
     original_sentences = passage['sentences']
-    sentences = [{**sentence, 'text': alignment.speak_decimals(say_math(sentence['text'], language), language)}
-                 for sentence in original_sentences]
+    sentences = [{**sentence, 'text': spoken_text(sentence['text'], language)} for sentence in original_sentences]
     if not sentences:
         raise ValueError('This lesson has no text to narrate')
     jobs={j['id']:j for j in ctx.ai.ledger.jobs()}

@@ -68,8 +68,15 @@ def activity_definitions():
 
 
 @router.get("/sessions/{session_id}/activity-state")
-def activity_state(session_id: str, after: int = Query(0, ge=0), device: Device = Depends(activity_access)):
-    state = service(context()).state(session_id)
+def activity_state(session_id: str, after: int = Query(0, ge=0), since: str | None = None,
+                   device: Device = Depends(activity_access)):
+    ctx = context()
+    # Take the token before rendering. A concurrent write will trigger the next poll.
+    token = ctx.store.change_token
+    if since == token:
+        return {"unchanged": True}
+    state = service(ctx).state(session_id)
+    state["change_token"] = token
     if after:
         state["events"] = [event for event in state["events"] if event["sequence"] > after]
     return state

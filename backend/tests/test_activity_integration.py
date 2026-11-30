@@ -31,8 +31,7 @@ def test_typed_history_slice_finishes_with_original_hint_revision_and_replay(har
     assert state['active_activity']['kind'] == 'introduce'
     state = http_event(harness, state, 'continue')
     assert state['active_activity']['kind'] == 'read_source'
-    state = http_event(harness, state, 'reading_done')
-    state = http_event(harness, state, 'continue')
+    state = http_event(harness, state, 'reading_done', {'advance': True})
     assert state['active_activity']['kind'] == 'ask_question'
     state = http_event(harness, state, 'submit_response', {'response_id': 'synthetic-original', 'text': 'They stayed apart.'})
     monkeypatch.setattr(interactive, 'gemini_turn', lambda *args: {'feedback': 'Look again at the groups.', 'result': 'Not yet',

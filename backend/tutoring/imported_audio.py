@@ -64,7 +64,7 @@ def install(ctx, topic, guide, descriptions, recordings, *, voice, language, rat
                 raise ValueError(reason)
             for track in manifest['tracks']:
                 ctx.file_bytes(track['path'], track['sha256'])
-            _prefer(ctx, topic, guide, key)
+            prefer(ctx, topic, guide, key)
             return {'track_id': key, 'job_status': 'ready', 'reused': True,
                     'sentences': covered, 'clips': len(manifest['tracks'])}
         ledger = ctx.ai.ledger
@@ -99,7 +99,7 @@ def install(ctx, topic, guide, descriptions, recordings, *, voice, language, rat
                 ledger.save_job(key, job)
             from .aligned_audio import _publish
             _publish(ctx, topic, guide, sections, saved, key, voice, rate, language, job)
-            _prefer(ctx, topic, guide, key)
+            prefer(ctx, topic, guide, key)
         except Exception as exc:
             job.update(status='paused', error=str(exc))
             ledger.save_job(key, job)
@@ -109,7 +109,7 @@ def install(ctx, topic, guide, descriptions, recordings, *, voice, language, rat
                 'sentences':covered, 'clips':len(manifest['tracks'])}
 
 
-def _prefer(ctx, topic, guide, key):
+def prefer(ctx, topic, guide, key):
     with ctx.store.transaction(kind='tutor.preferred_guide_recording') as tx:
         for track in tx.find('audio_tracks', topic_id=topic['id']):
             if track['passage_sha256'] == guide['passage_sha256']:

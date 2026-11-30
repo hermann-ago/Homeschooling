@@ -10,7 +10,7 @@ const post = (data) => ({
 /** Provider-independent lesson activities; the server validates every command. */
 export const activitiesApi = {
   definitions: () => fetchApi('/tutor/activity-definitions'),
-  state: (session) => fetchApi(`${sessionPath(session)}/activity-state`),
+  state: (session, since) => fetchApi(`${sessionPath(session)}/activity-state${since ? `?since=${encodeURIComponent(since)}` : ''}`),
   repeat: (session, data) => fetchApi(`${sessionPath(session)}/repeat`, post(data)),
   replaceScript: (session, data) => fetchApi(`${sessionPath(session)}/replace-script`, post(data)),
   invoke: (session, data) => fetchApi(`${sessionPath(session)}/activities`, post(data)),

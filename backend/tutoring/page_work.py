@@ -21,21 +21,22 @@ def request_payload(session_id, operation_id, event, payload):
     return {'page_work_id': 'page-work-' + _hash([session_id, operation_id])[:32]} if event == 'submit_exercise_answers' else payload
 
 
-def location(engine, action):
+def location(engine, action, *, db=None):
+    from .exercise_sections import source_locations
+
     # Workbook identity takes precedence over prerequisite reading references.
     # A locator need not contain an assessment quote to identify the same page.
-    pairs = set()
     if action.get('assignment_item_id'):
-        item = engine.db.get('assignment_items', action['assignment_item_id'])
+        store = engine.db if db is None else db
+        item = store.get('assignment_items', action['assignment_item_id'])
         task = (item or {}).get('snapshot') or {}
-        exercise = engine.db.get('exercises', item['exercise_id']) if item else None
-        book = engine.db.get('subject_books', exercise['book_id']) if exercise else None
+        exercise = store.get('exercises', item['exercise_id']) if item else None
+        book = store.get('subject_books', exercise['book_id']) if exercise else None
         document_id = (book or {}).get('document_id') or task.get('document_id')
-        pairs = {(document_id, p) for p in task.get('pages', []) if document_id}
-    if not pairs:
-        refs = action.get('source_refs') or []
-        pairs = {(r.get('document_id'), r.get('page')) for r in refs if r.get('document_id') and r.get('page')}
-    return tuple(sorted(pairs))
+        pages = tuple(sorted({(document_id, p) for p in task.get('pages', []) if document_id}))
+        if pages:
+            return pages
+    return source_locations(action)
 
 
 def exercise_part(action):
@@ -234,8 +235,7 @@ def apply(engine, tx, session, action, interaction, event, payload, operation_id
                 raise TutorError('Use photos belonging to this learner and the current book activity')
             images.append({k: e[k] for k in ('file_path', 'sha256', 'mime_type')})
         provider, model = engine.ctx.ai.selection()
-        with engine.ctx.ai.reading_handwriting():
-            _, reader = engine.ctx.ai.selection()
+        _, reader = engine.ctx.ai.photo_selection()
         targets = [{'item_id': a['action_id'], 'prompt': a['next_prompt'] or a['prompt'], 'original_question': original_refs(a)} for a in snapshot['actions']]
         snapshot = {**snapshot, 'evidence_ids': evidence_ids, 'images': images, 'provider': provider, 'model': model, 'reader_model': reader,
             'transcription_prompt': HANDWRITING + ' Copy the answer to each identified book task separately. '
@@ -345,10 +345,8 @@ def run(engine, session_id, payload):
     transcription = job['status'] in ('transcription_queued', 'transcribing')
     try:
         snapshot = job['input_snapshot']
-        careful = transcription and snapshot.get('reader_model')
-        with engine.ctx.ai.reading_handwriting() if careful else nullcontext():
-            if tuple(engine.ctx.ai.selection()) != (snapshot['provider'], snapshot['reader_model'] if careful else snapshot['model']):
-                raise TutorConflict('Recover this saved page request using its original provider')
+        reader = snapshot.get('reader_model') if transcription else None
+        model = reader or snapshot['model']
         images = [(engine.ctx.file_bytes(i['file_path'], i['sha256']), i['mime_type']) for i in snapshot['images']]
         if sum(len(data) for data, _ in images) > 10 * 1024 * 1024:
             raise TutorError('Use smaller photos, up to 10 MB combined')
@@ -358,8 +356,10 @@ def run(engine, session_id, payload):
             tx.update('activity_jobs', job['id'], {'status': 'transcribing' if transcription else 'assessing'})
         playback = engine.db.get('lesson_playback', session_id)
         scope = engine.ctx.ai.scoped(playback['generation_scope_id']) if playback.get('generation_scope_id') else nullcontext()
-        reading = engine.ctx.ai.reading_handwriting() if careful else nullcontext()
+        reading = engine.ctx.ai.photo_reader(reader)
         with scope, engine.ctx.ai.identified(job['id'] + (':transcription' if transcription else ':assessment')), reading:
+            if tuple(engine.ctx.ai.selection()) != (snapshot['provider'], model):
+                raise TutorConflict('Recover this saved page request using its original provider')
             if transcription:
                 ids = [a['action_id'] for a in snapshot['actions']]
                 reply = engine.ctx.ai.generate(snapshot['transcription_prompt'], images=images,

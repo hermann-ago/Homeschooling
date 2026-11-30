@@ -1,5 +1,5 @@
 export const narrationPlace = (activity) => activity ? `${activity.id}.${activity.interaction?.id || ''}.${activity.interaction?.stage || activity.stage || ''}` : '';
-const normalize = (text) => String(text || '').replace(/\s+/g, ' ').trim();
+const normalize = (text) => String(text || '').normalize('NFKC').replace(/\u00ad/g, '').replace(/\s+/g, ' ').trim();
 
 /** Never borrow a planned recording for a changed prompt or a live follow-up. */
 export function narrationRange(guide, activity) {
@@ -15,8 +15,14 @@ export function narrationRange(guide, activity) {
   const end = planned.end_sentence;
   if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start || end >= guide.sentences.length) return null;
   const recordedText = (from, to) => normalize(guide.sentences.slice(from, to + 1).map((item) => item.text).join(' '));
-  const current = normalize(activity.interaction?.prompt || activity.content?.prompt || activity.content?.text);
-  if (activity.kind !== 'read_source' && recordedText(start, end) !== current) return null;
+  const promptMatches = (step, prompt) => {
+    const recorded = recordedText(step.start_sentence, step.end_sentence);
+    if (!step.narration) return recorded === normalize(prompt);
+    const original = step.content?.prompt || step.content?.text;
+    return normalize(original) === normalize(prompt) && recorded === normalize(step.narration);
+  };
+  const current = activity.interaction?.prompt || activity.content?.prompt || activity.content?.text;
+  if (activity.kind !== 'read_source' && !promptMatches(planned, current)) return null;
   // Questions one photo covers together are voiced together, while their
   // recordings follow on unchanged; each keeps its own part for highlighting.
   const parts = [{ id: activity.id, start, end }];
@@ -24,7 +30,7 @@ export function narrationRange(guide, activity) {
     const next = guide.activities?.find((planned) => planned.id === item.id);
     const last = parts[parts.length - 1];
     if (!next || next.start_sentence !== last.end + 1 || !Number.isInteger(next.end_sentence) || next.end_sentence < next.start_sentence
-      || next.end_sentence >= guide.sentences.length || recordedText(next.start_sentence, next.end_sentence) !== normalize(item.prompt)) break;
+      || next.end_sentence >= guide.sentences.length || !promptMatches(next, item.prompt)) break;
     parts.push({ id: item.id, start: next.start_sentence, end: next.end_sentence });
   }
   return parts.length > 1 ? { start, end: parts[parts.length - 1].end, parts } : { start, end };

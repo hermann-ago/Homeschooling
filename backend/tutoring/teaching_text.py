@@ -20,7 +20,7 @@ def correct(ctx, row, expected_sha256, replacements):
     frozen = row.get('context_snapshot') or {}
     family = family_skill.packet(ctx.store, subject['child_id'])
     book = library_materials.book_for(ctx.store, topic['subject_id'])
-    if book:
+    if book and library_materials.reuse_enabled(ctx):
         common = family_skill.current(ctx.store)
         family = {**family, 'sha256': family_skill.digest(common['content'], {})}
     if (not passages.written_for(package, row['source_sha256']) or row['skill_sha256'] != skill['sha256']
@@ -67,7 +67,7 @@ def correct(ctx, row, expected_sha256, replacements):
     # the selected pages. Publish the explicit correction under today's identity.
     if book:
         from .lesson_context import preparation
-        shared = library_materials.neutral_context(ctx, preparation(ctx, subject['child_id'], topic, package))
+        shared = library_materials.preparation_context(ctx, preparation(ctx, subject['child_id'], topic, package))
         if frozen.get('visual_source'):
             shared['subject_sources'].pop('page_structure', None)
         context['library_material_key'] = library_materials.key(ctx, topic, package, row['language'], skill, shared)

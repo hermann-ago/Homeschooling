@@ -5,7 +5,7 @@ import { beginNarration, registerNarrator } from '../utils/narration';
 
 const HOLD_LIMIT_MS = 6000;
 
-export default function FeedbackVoice({ session, message, action = false, trackId = null, autoPlay = false,speed=1 }) {
+export default function FeedbackVoice({ session, message, action = false, trackId = null, autoPlay = false,speed=1, onComplete }) {
   const [busy, setBusy] = useState(false);
   const [urls, setUrls] = useState([]);
   const [index, setIndex] = useState(0);
@@ -71,7 +71,7 @@ export default function FeedbackVoice({ session, message, action = false, trackI
     {holding && <span className="feedback-voice-thinking" role="status" aria-label="Your tutor is answering"><i /><i /><i /></span>}
     <button type="button" className="feedback-voice-button" data-busy={busy || undefined} disabled={busy} onClick={() => read()}
       aria-label={busy ? 'Preparing voice…' : 'Read aloud'} title={busy ? 'Preparing voice…' : 'Read aloud (AI-generated voice)'}><Volume2 size={15} aria-hidden="true" /></button>
-    {urls.length > 0 && <audio ref={audio} src={urls[index]} autoPlay onPlay={() => beginNarration(narratorId.current)} onEnded={() => { if (index + 1 < urls.length) setIndex(index + 1); }} />}
+    {urls.length > 0 && <audio ref={audio} src={urls[index]} autoPlay onPlay={() => beginNarration(narratorId.current)} onEnded={() => { if (index + 1 < urls.length) setIndex(index + 1); else onComplete?.(); }} />}
     {notice && <p className="text-xs text-muted">{notice}</p>}
   </div>;
 }

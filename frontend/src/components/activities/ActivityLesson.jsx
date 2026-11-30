@@ -116,7 +116,7 @@ function ParentReview({ response, busy, onEvent, sourceIssue = false }) {
 // Steps that carry no typed answer: safe to send again on the refreshed lesson.
 const SAFE_AGAIN = ['continue', 'reading_done', 'done_in_book', 'snap_work', 'fix_work', 'fix_later', 'retry_photo_check'];
 
-export default function ActivityLesson({ sessionId, language = 'en-US', onState, onPauseNarration, onContinue, onRepeat, renderReading, renderSpokenText, renderNarration, isVoicePending, renderFeedback, renderSessionControls, sessionNotice, onSource, getNarrationCursor, options, completionActions }) {
+export default function ActivityLesson({ sessionId, nextPreview, language = 'en-US', onState, onPauseNarration, onContinue, onRepeat, renderReading, renderSpokenText, renderNarration, isVoicePending, renderFeedback, renderSessionControls, sessionNotice, onSource, getNarrationCursor, options, completionActions }) {
   const [state, setState] = useState(null);
   const stateRef = useRef(null);
   const [problem, setProblem] = useState('');
@@ -131,6 +131,7 @@ export default function ActivityLesson({ sessionId, language = 'en-US', onState,
   const [toolsSlot, setToolsSlot] = useState(null);
   const [submitSlot, setSubmitSlot] = useState(null);
   const [singleItemExercise, setSingleItemExercise] = useState(null);
+  const [singlePhoto, setSinglePhoto] = useState(null);
   const [typing, setTyping] = useState(null); // the exercise answered here instead of with a photo
   const [following, setFollowing] = useState(true);
   const followingRef = useRef(true);
@@ -195,16 +196,17 @@ export default function ActivityLesson({ sessionId, language = 'en-US', onState,
     catch (error) { setProblem(clean(error)); return null; }
   }, [sessionId, update]);
   useEffect(() => {
-    let cancelled = false; let loading = false; let failedLoad = '';
+    let cancelled = false; let loading = false; let failedLoad = ''; let token; let fullAt = 0;
     const load = async () => {
-      if (loading) return; loading = true;
+      if (loading || sending.current || uploadingSnap.current) return; loading = true;
       try {
-        const next = await activitiesApi.state(sessionId);
+        const next = await activitiesApi.state(sessionId, Date.now() - fullAt < 30000 ? token : undefined);
+        if (!next.unchanged) { token = next.change_token; fullAt = Date.now(); }
         if (!cancelled && failedLoad) {
           const recovered = failedLoad; failedLoad = '';
           setProblem((previous) => previous === recovered ? '' : previous);
         }
-        if (!cancelled && (!stateRef.current || next.revision !== stateRef.current.revision || next.event_cursor !== stateRef.current.event_cursor ||
+        if (!cancelled && !next.unchanged && (!stateRef.current || next.revision !== stateRef.current.revision || next.event_cursor !== stateRef.current.event_cursor ||
             next.tutor_activity_access !== stateRef.current.tutor_activity_access ||
             JSON.stringify(next.attempt_navigation) !== JSON.stringify(stateRef.current.attempt_navigation))) update(next, true);
       } catch (error) { if (!cancelled) { failedLoad = clean(error); setProblem(failedLoad); } }
@@ -229,6 +231,7 @@ export default function ActivityLesson({ sessionId, language = 'en-US', onState,
         const next = await activitiesApi.event(sessionId, command);
         writeSaved(pendingKey, null); setPending(null); update(next);
         if (['continue', 'acknowledge_source_issue', 'advance_stage', 'acknowledge_return', 'reveal', 'go_back', 'restart_lesson', 'done_in_book'].includes(command.type)
+            || command.type === 'reading_done' && command.payload?.advance
             || command.type === 'snap_work' && !fixing
             || command.type === 'parent_check' && command.payload?.result === 'checked') callbacks.current.onContinue?.(next);
         return next;
@@ -301,10 +304,12 @@ export default function ActivityLesson({ sessionId, language = 'en-US', onState,
       return false;
     }
     const interactionId = activity.interaction?.id;
+    const singleItem = singlePhoto === `${activity.id}.${interactionId || ''}`;
     const matches = (state) => state?.active_activity?.id === activity.id
       && state.active_activity.interaction?.id === interactionId;
     const attach = (revision) => tutorApi.attachWork(sessionId, revision, file, activity.id);
     uploadingSnap.current = true;
+    setBusy(true);
     callbacks.current.onPauseNarration?.();
     try {
       let saved;
@@ -325,9 +330,9 @@ export default function ActivityLesson({ sessionId, language = 'en-US', onState,
       return Boolean(await execute({ operation_id: operationId(),
         expected_revision: Math.max(latest.revision, saved.revision ?? latest.revision),
         activity_id: activity.id, interaction_id: interactionId,
-        type: 'snap_work', payload: { evidence_ids: [saved.evidence_id || saved.id] } }));
+        type: 'snap_work', payload: { evidence_ids: [saved.evidence_id || saved.id], ...(singleItem ? { single_item: true } : {}) } }));
     } catch (error) { setProblem(clean(error)); return false; }
-    finally { uploadingSnap.current = false; }
+    finally { uploadingSnap.current = false; setBusy(false); }
   };
   if (!state) return <section className="p-4" aria-label="Tutor activities">{problem ? <><p role="alert" className="text-problem">{problem}</p><Button size="sm" onClick={refresh}>Try opening the lesson again</Button></> : <p role="status">Opening your saved lesson…</p>}</section>;
   const activity = state.active_activity;
@@ -346,10 +351,9 @@ export default function ActivityLesson({ sessionId, language = 'en-US', onState,
   const directCapture = activity?.direct_capture ?? (activity?.content?.evidence_requirement === 'spelling' && activity.content.response_modes?.includes('text'));
   const physicalReady = directCapture || activity?.kind !== 'request_book_work' || ['capture', 'response', 'awaiting_confirmation', 'ready_to_assess', 'completed'].includes(String(stage)) || activity.physical_complete;
   const paced = Boolean(activity?.paced);
-  // One photo (or one Done) covers this question and the rest of its section.
-  const together = activity?.together || [];
-  const coveredCount = 1 + together.length;
   const snapKey = activity ? `${activity.id}.${activity.interaction?.id || ''}` : null;
+  const together = snapKey && singlePhoto !== snapKey ? activity.together || [] : [];
+  const coveredCount = 1 + together.length;
   // Book work is answered with a photo unless the child chooses to answer here.
   const snapMode = Boolean(activity?.snap) && typing !== snapKey && !state.page_work?.id && !state.on_break;
   const captures = !paced && !snapMode && activity && needsResponse(activity) && activity.status === 'pending' && (!status || ['awaiting_input', 'awaiting_followup'].includes(status) || directCapture && status === 'awaiting_work') && !awaitingConfirmation && !awaitingAssessment && !parentReview && !awaitingReveal && workedReady && physicalReady;
@@ -388,13 +392,28 @@ export default function ActivityLesson({ sessionId, language = 'en-US', onState,
   const askInstead = plainAnswer && askFor === snapKey;
   // The child's own question already stands in the conversation as their message.
   const ownQuestion = isOwnQuestion(activity);
+  // Only the current step's completed playback can advance it. A late callback
+  // after navigation or a photo submission belongs to the old interaction.
+  const afterNarration = (type, payload) => {
+    const current = stateRef.current;
+    if (current?.on_break || current?.active_activity?.id !== activity.id ||
+        current?.active_activity?.interaction?.id !== activity.interaction?.id ||
+        working || uploadingSnap.current || document.activeElement?.matches('textarea, input, [contenteditable="true"]')) return;
+    return event(type, payload);
+  };
+  const listenOnly = ['introduce', 'explain_or_observe', 'visual_demonstration'].includes(activity?.kind)
+    && canContinue && !needsResponse(activity) && !activity.content?.video && !activity.content?.parent_check
+    && !activity.fix && !snapMode && !paced && !workGroup && !state.orientation;
   const blockRepeat = (keyEvent) => { if (keyEvent.repeat && ['Enter', ' '].includes(keyEvent.key)) keyEvent.preventDefault(); };
   const mainStep = !paced && !snapMode && !parentCheck && (state.on_break || sourceIssue || activity?.kind === 'read_source' && activity.status === 'pending'
     || canContinue && definition.family !== 'unsupported' && definition.family !== 'break');
   // The step's quieter choices, as text links beside the main button. The text box is the help.
+  const movingForward = uploadingSnap.current || ['continue', 'snap_work', 'done_in_book'].includes(pending?.type)
+    || pending?.type === 'reading_done' && pending.payload?.advance;
   const choicesShown = activity && !definition.internal && !state.on_break && !workGroup && activity.status === 'pending'
     && !['close_lesson', 'take_break_and_return'].includes(activity.kind);
   const stepChoices = choicesShown && <div className="tutor-step-choices" role="group" aria-label="Other choices for this step">
+    {snapMode && Boolean(activity.together?.length) && <button type="button" className="tutor-text-action" disabled={working} onClick={() => setSinglePhoto(singlePhoto === snapKey ? null : snapKey)}>{singlePhoto === snapKey ? 'Photo for the whole group' : 'Photo for this exercise only'}</button>}
     {/* After a miss, the teaching set aside by "Let me try first" is one tap away. */}
     {activity.teaching_available && (activity.responses?.length > 0 || activity.parent_activity_id) && <button type="button" className="tutor-text-action" disabled={working} onClick={() => event('show_teaching')}>Show me how</button>}
     {!needsResponse(activity) && activity.can_try_first && <button type="button" className="tutor-text-action" disabled={working} onClick={() => event('try_first')}>Let me try first</button>}
@@ -471,7 +490,7 @@ export default function ActivityLesson({ sessionId, language = 'en-US', onState,
               {pageWorkInDock ? <div className="tutor-bubble">{workGroup.instruction && <p className="font-semibold whitespace-pre-wrap">{workGroup.instruction}</p>}<p className={workGroup.instruction ? 'mt-2 text-sm' : undefined}>Answer {workGroup.items.length === 1 ? 'it' : `all ${workGroup.items.length} parts`} in the box below.</p></div> : pageWork}</> : activity && !definition.internal ? <article key={sectionPlace} aria-label="Current tutor activity" className="tutor-current">
               {activity.practice_section && !snapMode && <progress className="tutor-step-progress" max={activity.practice_section.total} value={activity.practice_section.completed} aria-label={`${activity.practice_section.completed} of ${activity.practice_section.total} items saved`} />}
               {!ownQuestion && <p className="tutor-step-label"><span ref={activeHeading} tabIndex={-1} className="focus-visible:outline-action">{activity.content?.video ? 'Video lesson' : definition.label}</span>{activity.practice_section && <span> · {activity.practice_section.title} {activity.practice_section.item} of {activity.practice_section.total}</span>}{needsResponse(activity) && !['required_book', 'required', 'book'].includes(activity.origin) && <span> · {activity.origin === 'review' ? 'Review' : 'Extra practice'}</span>}</p>}
-              {!ownQuestion && <div className="tutor-bubble"><ActivityCard activity={activity} state={state} language={language} busy={working} onEvent={event} onSource={onSource} renderReading={renderReading} renderSpokenText={renderSpokenText} docked />
+              {!ownQuestion && <div className="tutor-bubble"><ActivityCard activity={activity} state={state} language={language} busy={working} onEvent={event} onSource={onSource} renderReading={renderReading && ((props) => renderReading({ ...props, complete: () => afterNarration('reading_done', { advance: true }) }))} renderSpokenText={renderSpokenText} docked />
                 {(snapMode || paced) && together.length > 0 && !activity.fix && <ul className="mt-3 flex flex-col gap-3" aria-label={paced ? 'Also done together' : 'Also in this photo'}>
                   {together.map((item) => <li key={item.id} className="font-semibold whitespace-pre-wrap">{renderSpokenText?.(activity, item.prompt, item.id) || item.prompt}</li>)}
                 </ul>}</div>}
@@ -481,7 +500,7 @@ export default function ActivityLesson({ sessionId, language = 'en-US', onState,
               </div>}
               <SavedThread activity={pendingActivity} />
               {activity.responses?.filter((saved) => saved.key_recheck_available).map((saved) => <Button key={saved.id} size="sm" disabled={working} onClick={() => event('recheck_key', { response_id: saved.id })}>Recheck this answer against the book key</Button>)}
-              {latestFeedback && <article aria-label="Latest teacher reply" className="tutor-reply text-sm"><p className="whitespace-pre-wrap">{latestFeedback.text}</p>{renderFeedback?.({message:latestFeedback,state,activity})}</article>}
+              {latestFeedback && <article aria-label="Latest teacher reply" className="tutor-reply text-sm"><p className="whitespace-pre-wrap">{latestFeedback.text}</p>{renderFeedback?.({message:latestFeedback,state,activity,complete: activity.status === 'answered' && canContinue && !activity.fix && !state.orientation ? () => afterNarration('continue') : undefined})}</article>}
             </article> : state.status === 'superseded' ? <div className="flex flex-col gap-3"><p role="status" className="text-sm text-muted">This earlier script and its lesson thread are saved.</p>{state.attempt_navigation?.resume_repeat && <Button as="a" variant="primary" href={modeHref(state.attempt_navigation.resume_repeat.path)}>Open the updated lesson</Button>}</div> : <p role="status" className="text-sm text-muted">{state.status === 'completed' || state.legacy?.status === 'completed' ? `Lesson saved.${unfinished ? ` ${unfinished} activities remain to revisit.` : ''}` : 'Your teacher is preparing the next activity.'}</p>}
       </>}
       {state.status === 'completed' && completionActions}
@@ -521,7 +540,8 @@ export default function ActivityLesson({ sessionId, language = 'en-US', onState,
     <footer className="tutor-dock">
       <div ref={setSnapSlot} className="tutor-snap-slot" />
       {pending && !busy && <div role="alert" className="tutor-note is-attention flex flex-col gap-2"><p className="text-sm">An action is saved on this browser. Recover its result before sending anything else.</p><Button size="sm" onClick={() => execute(pending)}>Recover saved action</Button></div>}
-      {busy && <p role="status" className="tutor-dock-status">Saving your work and preparing the next response…</p>}
+      {busy && <p role="status" className="tutor-dock-status">{movingForward && nextPreview
+        ? <><strong>Up next</strong> · {nextPreview}</> : 'Saving your work…'}</p>}
       {state.notice && <p role="status" className="tutor-dock-status text-attention">{state.notice}</p>}
       {problem && <p role="alert" className="tutor-dock-status text-problem">{problem}</p>}
       {/* As in a chat app: the text box never moves; what a step asks for opens as a card above it. */}
@@ -530,7 +550,7 @@ export default function ActivityLesson({ sessionId, language = 'en-US', onState,
         {composer}
       </div>
       <div className="tutor-controls">
-        {renderNarration && !state.on_break && <div className="tutor-narration">{renderNarration({ activity, state, busy: working })}</div>}
+        {renderNarration && !state.on_break && <div className="tutor-narration">{renderNarration({ activity, state, busy: working, complete: listenOnly ? () => afterNarration('continue') : undefined })}</div>}
         {plainAnswer && canAsk && <button type="button" className="tutor-icon-button" aria-pressed={askInstead} disabled={working}
           aria-label={askInstead ? 'Write my answer instead' : 'Ask the tutor a question instead'} title={askInstead ? 'Write my answer instead' : 'Ask a question instead'}
           onClick={() => setAskFor(askInstead ? null : snapKey)}>{askInstead ? <PencilLine size={18} aria-hidden="true" /> : <MessageCircleQuestion size={18} aria-hidden="true" />}</button>}
@@ -548,7 +568,7 @@ export default function ActivityLesson({ sessionId, language = 'en-US', onState,
             <Button variant="primary" disabled={working} onClick={() => event('parent_check', { result: 'checked' })}>✓ Looks good</Button>
             <Button disabled={working} onClick={async () => { if (await event('parent_check', { result: 'try_again' })) setTriedAgain(activity.interaction?.id); }}>Let&apos;s try again</Button>
           </>}
-          {mainStep && <Button variant="primary" disabled={working || activity?.kind === 'close_lesson' && Boolean(state.checking) && !state.on_break} onKeyDown={blockRepeat} onClick={() => event(state.on_break ? 'resume' : sourceIssue ? 'acknowledge_source_issue' : activity.kind === 'read_source' && activity.status === 'pending' ? 'reading_done' : activity.kind === 'close_lesson' ? 'finish' : 'continue', sourceIssue ? { response_id: response.id } : {})}>
+          {mainStep && <Button variant="primary" disabled={working || activity?.kind === 'close_lesson' && Boolean(state.checking) && !state.on_break} onKeyDown={blockRepeat} onClick={() => event(state.on_break ? 'resume' : sourceIssue ? 'acknowledge_source_issue' : activity.kind === 'read_source' && activity.status === 'pending' ? 'reading_done' : activity.kind === 'close_lesson' ? 'finish' : 'continue', sourceIssue ? { response_id: response.id } : activity.kind === 'read_source' ? { advance: true } : {})}>
             {state.on_break ? 'Return to lesson' : state.page_work?.status === 'completed' ? 'Continue lesson' : activity.kind === 'read_source' && activity.status === 'pending' ? 'I have finished this reading' : activity.kind === 'close_lesson' ? state.checking ? 'Checking your photos…' : 'Finish lesson' : activity.fix ? 'Back to the lesson' : activity.practice_section?.item < activity.practice_section?.total ? activity.practice_section.kind==='spelling' ? 'Next word' : 'Next item' : 'Continue lesson'}
           </Button>}
         </div>

@@ -32,6 +32,21 @@ describe('Exact saved step narration', () => {
   });
 });
 
+it('plays only recorded workbook directions and keeps the remainder of the prompt visible', () => {
+  const first = { id: 'first', kind: 'request_book_work', content: { prompt: 'Solve these.\n\n81 + 14' },
+    narration: 'Solve these.', start_sentence: 0, end_sentence: 0 };
+  const next = { id: 'next', kind: 'request_book_work', content: { prompt: '51 − 22' },
+    narration: 'Do the exercise shown on the page.', start_sentence: 1, end_sentence: 1 };
+  const workbook = { activities: [first, next], sentences: [{ text: first.narration }, { text: next.narration }] };
+  const step = { ...first, interaction: { prompt: first.content.prompt }, together: [{ id: next.id, prompt: next.content.prompt }] };
+  expect(narrationRange(workbook, step)).toEqual({ start: 0, end: 1,
+    parts: [{ id: 'first', start: 0, end: 0 }, { id: 'next', start: 1, end: 1 }] });
+  expect(narrationRange(workbook, { ...step, interaction: { prompt: 'Solve these. 12 + 2' } })).toBeNull();
+  expect(sentencePieces(first.content.prompt, [first.narration])).toEqual([
+    { index: 0, text: 'Solve these.' }, { index: null, text: '\n\n81 + 14' },
+  ]);
+});
+
 describe('spokenParts', () => {
   it('finds the spoken sentence in the text on screen, across line breaks', () => {
     const text = 'Lesson Practice\n\n1. Complete the problems by\nregrouping.\n\n500,000 - 137,573';

@@ -10,7 +10,7 @@ notes in the plan's progress log.
 | 1 | **Faithful** — is all assigned reading present, exact and in order? Any invented facts? | Omissions, paraphrased author text or invented facts | Complete and exact; teacher words clearly separate |
 | 2 | **Teaches the central idea** — do explanations illuminate the passage's purpose (cause/effect, argument, theme, method)? | Absent, generic, or plot trivia | Clear, accurate, connects ideas the child would miss alone |
 | 3 | **Explanation placement** — do pauses fall where understanding needs them? | Long readings with no teaching, or constant interruptions | Natural breaks; continuity kept for poems/scenes |
-| 4 | **Exercises complete and faithful** — every assigned item, original wording/options, sensible grouping? | Missing, altered or duplicated items | All items, original wording, natural grouping |
+| 4 | **Exercises complete and faithful** — every required response matches an assigned item, with faithful wording, choices and grouping? | Missing, added, altered or duplicated requirements | All printed requirements covered and any tutor discussion kept separate |
 | 5 | **Waits for the child** — every question that needs an answer is an activity; none answered in narration? | Questions in narration or answers revealed | Every request waits; no leaks |
 | 6 | **Right evidence** — typed vs. photo vs. choice fits each task? | Photos for typed answers, or typed answers for handwriting | Each item asks for exactly the evidence it needs |
 | 7 | **Voice** — sounds like a warm teacher speaking to this child's age? | Checklist language, repetition, baby talk | Natural, varied, age-appropriate |

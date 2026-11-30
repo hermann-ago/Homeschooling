@@ -58,6 +58,7 @@ class GuideSegment(BaseModel):
     model_config = ConfigDict(extra="forbid")
     type: Literal["intro", "read", "explain", "action", "recap", "activity"]
     text: str | None = Field(None, max_length=12000)
+    narration: str | None = Field(None, min_length=1, max_length=8000)
     first: int | None = Field(None, alias="from")
     last: int | None = Field(None, alias="to")
     source_block_id: str | None = Field(None,max_length=150)
@@ -71,6 +72,9 @@ class GuideSegment(BaseModel):
 
     @model_validator(mode="after")
     def registered_content(self):
+        if self.narration is not None and (self.type != "activity" or self.origin != "required_book"
+                or self.activity_kind not in ("request_book_work", "explain_or_observe")):
+            raise ValueError("Separate narration belongs to a printed exercise")
         if self.type == "activity":
             if not self.activity_kind or self.content is None:
                 raise ValueError("An activity segment needs its registered kind and content")
@@ -507,7 +511,7 @@ def build(passage_sentences: list[dict], plan: dict, *, faithful=False, instruct
                              "text": _activity_text(activity_kind, content), "action_id": action_id,
                              "origin": origin, "source_refs": source_refs,
                              "parent_activity_id": item.get("parent_activity_id"),
-                             **{k: item[k] for k in ("concept_ids",) if k in item}})
+                             **{k: item[k] for k in ("concept_ids", "narration") if k in item}})
         elif kind in TEACHER_TYPES:
             text = item.get('text','').strip() if faithful else _spoken(item.get("text"), MAX_INTRO_CHARACTERS if kind == "intro" else MAX_TEACHER_CHARACTERS)
             if text:
@@ -554,7 +558,8 @@ def build(passage_sentences: list[dict], plan: dict, *, faithful=False, instruct
     for segment_number, segment in enumerate(segments):
         start = len(sentences)
         if segment["type"] != "read":
-            sentences += [{**s, "kind": "teacher", "source": None} for s in split_sentences(segment["text"])]
+            spoken = segment.get("narration", segment["text"])
+            sentences += [{**s, "kind": "teacher", "source": None} for s in split_sentences(spoken)]
         elif "text" not in segment:
             sentences += [{"text": passage_sentences[i]["text"], "paragraphIndex": passage_sentences[i].get('paragraphIndex', 0), "kind": "book", "source": i}
                           for i in range(segment["from"], segment["to"] + 1)]
@@ -641,7 +646,7 @@ def guide_activities(guide: dict) -> list[dict]:
         if segment["type"] == "read" and "text" not in segment:
             length = segment["to"] - segment["from"] + 1
         else:
-            length = segment.get("_length", len(split_sentences(segment.get("text") or "")))
+            length = segment.get("_length", len(split_sentences(segment.get("narration") or segment.get("text") or "")))
         end = cursor + length - 1
         text = " ".join(s["text"] for s in sentences[cursor:end + 1]) or segment.get("text") or "Continue the lesson."
         kind, content, origin = _legacy_activity(segment, text)
@@ -650,7 +655,7 @@ def guide_activities(guide: dict) -> list[dict]:
                     "source_refs": copy.deepcopy(segment.get("source_refs") or []),
                     "parent_activity_id": segment.get("parent_activity_id"), "start_sentence": cursor,
                     "end_sentence": end, "resume_index": end + 1,
-                    **{k: segment[k] for k in ("exercise_id", "version_id", "exercise", "concept_ids") if k in segment}}
+                    **{k: segment[k] for k in ("exercise_id", "version_id", "exercise", "concept_ids", "narration") if k in segment}}
         if kind == "read_source":
             sources = [s["source"] for s in sentences[cursor:end + 1] if s.get("source") is not None]
             activity["source_refs"] += [{"sentence_index": index} for index in dict.fromkeys([sources[0], sources[-1]])] if sources else []

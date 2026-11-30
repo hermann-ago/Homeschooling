@@ -101,6 +101,16 @@ def neutral_context(ctx, data):
             'book_teaching_policy': BOOK_TEACHING_POLICY}
 
 
+def preparation_context(ctx, data):
+    """Apply the same library preparation inputs at writing and at freshness checks."""
+    prepared = neutral_context(ctx, data)
+    if not reuse_enabled(ctx):
+        prepared.update({field: data[field]
+                         for field in ('preferences', 'learning_memory', 'studied_elsewhere', 'family_tutoring')
+                         if data.get(field)})
+    return prepared
+
+
 def key(ctx, topic, passage, language, skill, data):
     from . import guide, page_script as teaching_script, script_review, visual_source, material_skills
     from .source_annotations import packet as source_notes

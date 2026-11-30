@@ -753,9 +753,10 @@ class TutorService:
             from .family_skill import packet as family_packet
             family = family_packet(self.store, self.store.get('subjects', topic['subject_id'])['child_id'])
             if shared_book:
-                from .family_skill import current, digest
-                common = current(self.store)
-                family = {**family, 'sha256': digest(common['content'], {})}
+                if library_materials.reuse_enabled(self.ctx):
+                    from .family_skill import current, digest
+                    common = current(self.store)
+                    family = {**family, 'sha256': digest(common['content'], {})}
                 frozen = row.get('context_snapshot') or {}
                 fresh = fresh and frozen.get('library_shared_policy') == library_materials.VERSION
                 material = library_materials.latest(self.store, frozen.get('library_material_key')) if frozen.get('library_material_key') else None
@@ -791,7 +792,7 @@ class TutorService:
                 subject = self.store.get("subjects", topic["subject_id"])
                 adaptive = preparation(self.ctx, subject["child_id"], topic, package)
                 if shared_book:
-                    shared_source = library_materials.neutral_context(self.ctx, adaptive)
+                    shared_source = library_materials.preparation_context(self.ctx, adaptive)
                     if (row.get('context_snapshot') or {}).get('visual_source'):
                         shared_source['subject_sources'].pop('page_structure', None)
                     expected = library_materials.key(self.ctx, topic, package, row['language'], skill, shared_source)

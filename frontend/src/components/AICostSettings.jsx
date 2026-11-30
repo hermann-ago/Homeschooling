@@ -34,6 +34,7 @@ export default function AICostSettings() {
     const next = await systemApi.aiStatus();
     setStatus(next);
     setDraft({ provider: next.provider,
+      photo_model: next.photo_model ?? 'balanced',
       google_voice_enabled: next.voice.google_enabled ?? next.voice.enabled,
       voice_provider: next.voice.provider || 'google-gemini',
       ...(next.keys.inworld ? {
@@ -97,6 +98,13 @@ export default function AICostSettings() {
               <option value="openai">OpenAI · Sol for preparation, Luna for feedback</option><option value="google">Google · Flash-Lite (manual alternative)</option>
             </select>
           </label>
+          {draft.provider === 'openai' && <label className="text-sm font-semibold">OpenAI photo reader
+            <select value={draft.photo_model} onChange={(e) => setDraft({ ...draft, photo_model: e.target.value })} className="block mt-1 w-full rounded-lg border border-line bg-surface p-2">
+              <option value="luna">Luna · lower cost</option>
+              <option value="balanced">Balanced · Luna for keyed numbers, Sol for other work</option>
+              <option value="sol">Sol · careful reading</option>
+            </select>
+          </label>}
           <label className="text-sm font-semibold">Narration provider
             <select value={draft.voice_provider} onChange={(e) => setDraft({ ...draft, voice_provider: e.target.value })} className="block mt-1 w-full rounded-lg border border-line bg-surface p-2">
               <option value="inworld">Inworld Flash · lower-cost lesson narration</option>

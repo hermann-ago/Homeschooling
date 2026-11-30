@@ -17,10 +17,13 @@ def test_definition_catalog_and_explicit_session_access(harness, monkeypatch):
     assert harness.call("GET", path + "/activity-state", role="tutor").status_code == 403
     assert harness.call("POST", path + "/activity-access", role="tutor", json={"enabled": True}).status_code == 403
     assert harness.call("POST", path + "/activity-access", json={"enabled": True}).status_code == 200
-    assert harness.call("GET", path + "/activity-state", role="tutor").status_code == 200
+    snapshot = harness.call("GET", path + "/activity-state", role="tutor").json()
+    token = snapshot["change_token"]
+    assert harness.call("GET", path + "/activity-state", params={"since": token}, role="tutor").json() == {"unchanged": True}
     invoke = {"operation_id": "api-invoke-question", "expected_revision": state["revision"], "kind": "ask_question", "content": {"prompt": "Explain one idea"}}
     shown = harness.call("POST", path + "/activities", role="tutor", json=invoke)
     assert shown.status_code == 200, shown.text
+    assert harness.call("GET", path + "/activity-state", params={"since": token}).json()["change_token"] != token
     active = shown.json()["active_activity"]
     payload = {"operation_id": "forged-child-answer", "expected_revision": shown.json()["revision"], "activity_id": active["id"],
         "interaction_id": active["interaction"]["id"], "type": "submit_response", "payload": {"response_id": "forged", "text": "Correct"}}

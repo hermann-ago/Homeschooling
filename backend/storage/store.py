@@ -304,6 +304,7 @@ class Store:
     # column a find() asks about gets an index of its values the first time; a
     # commit keeps it current. Results keep the table's own row order.
     def _reset_indexes(self):
+        self.change_token = uuid.uuid4().hex
         self._indexes: dict[tuple[str, str], dict] = {}
         self._unindexable: set[tuple[str, str]] = set()
         self._positions: dict[str, dict] = {name: {} for name in TABLES}
@@ -512,6 +513,7 @@ class Store:
                 rows[change["id"]] = dict(change["row"])
                 self._position(table, change["id"])
                 self._reindex(table, change["id"], old, rows[change["id"]])
+        self.change_token = uuid.uuid4().hex
         return {"operation_id": tx.operation_id, "sync": SAVED, "changes": len(changes) - 1}
 
     @staticmethod

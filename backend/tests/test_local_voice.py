@@ -96,6 +96,27 @@ def test_routes_select_local_voice_and_saved_track_is_preferred(harness, monkeyp
     assert estimate['voice'] == 'af_heart' and not estimate['reused']
 
 
+def test_local_guided_voice_keeps_activities_and_leaves_default_provider(harness, monkeypatch):
+    from tutoring import script_review
+
+    topic, calls, _ = setup(harness, monkeypatch)
+    harness.config.update(tts={'provider': 'google-gemini', 'enabled': True, 'rate': .9})
+    prepared = package('Hello.')
+    prepared.update(activities=[{'start_sentence': 0}, {'start_sentence': 1}], current=True, guide_id='local-guide')
+    monkeypatch.setattr(harness.ctx.tutor, 'guide', lambda *args, **kwargs: prepared)
+    monkeypatch.setattr(script_review, 'require_audio', lambda *args: None)
+    result = harness.call('POST', '/api/tutor/reader/narration', json={
+        'learner': 1, 'topic': topic['id'], 'guide': True, 'provider': 'kokoro-local', 'dry_run': False,
+    })
+    assert result.status_code == 200, result.text
+    saved = manifest(harness, result.json()['track_id'])
+    assert any(t['startSentence'] == 1 for t in saved['tracks'])
+    tracks = harness.ctx.tutor.audio_tracks(topic, prepared, only=prepared['passage_sha256'])
+    assert tracks[0]['preferred'] and tracks[0]['synchronized']
+    assert harness.config.get('tts')['provider'] == 'google-gemini'
+    assert calls and not harness.ctx.ai.ledger.requests()
+
+
 def test_missing_model_estimate_does_not_download_or_start_job(harness, monkeypatch):
     topic, calls, _ = setup(harness, monkeypatch)
     monkeypatch.setattr(local_audio, 'available', lambda ctx: False)

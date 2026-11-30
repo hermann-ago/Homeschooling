@@ -90,14 +90,15 @@ def test_printed_book_work_cannot_bypass_selection_policy():
             {'prompt': 'Write it.', 'response_modes': ['text'], 'answer_format': 'text'}}])
 
 
-def test_prepared_json_review_retry_restart_and_second_reader(harness, monkeypatch):
+@pytest.mark.parametrize('reuse', [True, False])
+def test_prepared_json_review_retry_restart_and_second_reader(harness, monkeypatch, reuse):
     from tests.test_library import child
     from tests.pdf_fixture import make_pdf
     from tests.test_activity_engine import event
     from tutoring.script_review import Review
     from tutoring.activity_engine import service
-    from tutoring import library_materials, library
-    harness.ctx.config.update(library={'reuse_prepared_lessons': True})  # second-reader reuse is a family option
+    from tutoring import family_skill, library_materials, library
+    harness.ctx.config.update(library={'reuse_prepared_lessons': reuse})
     from services.documents import add_drive_document
     from dependencies import select_context
     from fastapi import BackgroundTasks
@@ -105,6 +106,9 @@ def test_prepared_json_review_retry_restart_and_second_reader(harness, monkeypat
     import hashlib
     h = harness
     first, second = child(h), child(h, 'Future reader')
+    with h.ctx.store.transaction() as tx:
+        family = family_skill.current(tx)
+        family_skill.save(tx, family['content'], {str(first['id']): {'age': 9}}, family['version'])
     data = make_pdf([[PASSAGE['sentences'][0]['text']]])
     path = h.add_file(data, 'Family Library/Books/story.pdf')
     with h.ctx.store.transaction() as tx:
@@ -143,13 +147,15 @@ def test_prepared_json_review_retry_restart_and_second_reader(harness, monkeypat
             return event(service(h.ctx), state, kind, payload)
     made = prepare(first, readings[0])
     assert made['script_review']['status'] == 'approved'
+    assert made['current']
     assert len(requests) == 2
     row = h.ctx.store.get('guides', made['guide_id'])
     assert row['context_snapshot']['teaching_script']['script'] == page_script.Script.model_validate(script()).model_dump()
     assert row['context_snapshot']['book_question_policy'] == 'book-choice-2'
     original = copy.deepcopy(row)
     reused = prepare(second, readings[1])
-    assert reused['reused_book_material'] and len(requests) == 2
+    assert reused['current'] and bool(reused.get('reused_book_material')) is reuse
+    assert len(requests) == (2 if reuse else 4)
     with select_context(h.ctx), h.ctx.store.transaction() as tx:
         session_id = h.ctx.tutor.interactive.start(tx, first['id'], readings[0]['topics'][0]['id'], made['guide_id'])
     state = book_event(service(h.ctx).state(session_id), 'continue')

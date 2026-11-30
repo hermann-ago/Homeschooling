@@ -62,6 +62,39 @@ def for_voice(passage):
     return {**passage, 'sentences': sentences}
 
 
+# Printed calculations, values to copy, and rows of a numeric table.
+# Require a digit and only numeric notation after an optional item label.
+PRACTICE_LABEL = re.compile(r'^(?:\([A-Za-z0-9]{1,3}\)|[A-Za-z][.)]|[A-Za-z]\s*=|[0-9]{1,3}[.)])\s+')
+PRACTICE_ROW = re.compile(r'(?=.*\d)[\d\s.,:;|()\[\]<>≤≥=+±×x÷*/^−–_%$€£¢°?!…-]+')
+
+
+def _practice_row(text):
+    return PRACTICE_ROW.fullmatch(PRACTICE_LABEL.sub('', text, count=1)) is not None
+
+
+def book_work_directions(prompt, directions, language):
+    """Return the spoken part of a printed exercise without editing the exercise."""
+    selected = ' '.join(directions.split()) if directions is not None else ''
+    if selected:
+        original = ' '.join(prompt.split())
+        if not original.startswith(selected) or (len(original) > len(selected)
+                and original[len(selected)].isalnum() and selected[-1].isalnum()):
+            raise ValueError('Book work spoken_directions must be the opening words of its prompt.')
+    lines = []
+    for line in (prompt if directions is None else directions).splitlines():
+        if _practice_row(line.strip()):
+            # Keep directions on either side as separate sentences, so their
+            # spoken parts still match the original text for highlighting.
+            lines.append('')
+            continue
+        lead, colon, problem = line.rpartition(':')
+        lines.append(lead + colon if colon and lead.strip() and _practice_row(problem.strip()) else line)
+    spoken = '\n'.join(lines).strip()
+    if spoken:
+        return spoken
+    return 'Faça o exercício que aparece na página.' if language == 'pt-BR' else 'Do the exercise shown on the page.'
+
+
 ARITHMETIC = re.compile(r'(?<![\w,.€£$])\d+(?:[,.]\d{3})*(?:\s*[+=×÷−]\s*\d+(?:[,.]\d{3})*)+(?!\w|[,.]\d)')
 OPERATOR_WORDS = {
     'en-US': {'+': 'plus', '=': 'equals', '×': 'times', '÷': 'divided by', '−': 'minus'},
@@ -137,6 +170,24 @@ def say_marked_syllables(text, language):
     if language != 'pt-BR':
         return text
     return MARKED_SYLLABLES.sub(lambda match: ', '.join(part.strip().lower() for part in match[0].split('—')), text)
+
+
+def say_numeric_abbreviations(text, language):
+    """Expand unambiguous number forms before recording and alignment."""
+    if language == 'en-US':
+        def group(match):
+            word = num2words(int(match[2]), lang='en')
+            return match[1] + (word[:-1] + 'ies' if word.endswith('y') else word + 's')
+
+        return re.sub(r'\b(by\s+)([1-9]\d{0,3})s\b', group, text, flags=re.IGNORECASE)
+    if language == 'pt-BR':
+        def edition(match):
+            ordinal = num2words(int(match[1]), lang='pt_BR', to='ordinal')
+            return re.sub(r'o\b', 'a', ordinal)
+
+        return re.sub(r'\b([1-9]\d?)(?:\.\s*)?[aª](?=\s+ediç(?:ão|ões)\b)',
+                      edition, text, flags=re.IGNORECASE)
+    return text
 
 
 def say_math(text, language):

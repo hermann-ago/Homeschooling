@@ -113,8 +113,7 @@ def apply(engine, tx, session, action, event_type, payload, operation_id):
             'pages': sorted({r['page'] for r in a.get('source_refs') or [] if r.get('page')}),
             'teacher_key': key or _key(engine, tx, a, answer_for, source_key)})
     topic = tx.get('topics', session['topic_id']) or {}
-    with engine.ctx.ai.reading_handwriting():
-        provider, model = engine.ctx.ai.selection()
+    provider, model = engine.ctx.ai.photo_selection()
     prompt = ('A child did these book exercises on paper during a lesson; a grown-up photographed the pages. '
         'For each task, copy the child\'s visible answer (empty when none is visible), then compare it with the '
         'teacher-only key when one is given, otherwise judge it from the task itself. result: looks_right; '
@@ -145,7 +144,7 @@ def run(engine, session_id):
         images = [(engine.ctx.file_bytes(i['file_path'], i['sha256']), i['mime_type']) for i in snapshot['images']]
         playback = engine.db.get('lesson_playback', session_id)
         scope = engine.ctx.ai.scoped(playback['generation_scope_id']) if playback.get('generation_scope_id') else nullcontext()
-        with scope, engine.ctx.ai.identified(job['id']), engine.ctx.ai.reading_handwriting():
+        with scope, engine.ctx.ai.identified(job['id']), engine.ctx.ai.photo_reader(snapshot['model']):
             if tuple(engine.ctx.ai.selection()) != (snapshot['provider'], snapshot['model']):
                 raise TutorConflict('The photo reader changed; send the photos again')
             reply = engine.ctx.ai.generate(snapshot['prompt'], images=images,

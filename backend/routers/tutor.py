@@ -445,7 +445,7 @@ class ReaderNarrationRequest(BaseModel):
     maximum_usd: float | None = Field(default=DEFAULT_AUDIO_CAP_USD, ge=0, le=2)
     repair_block: int | None = Field(default=None, ge=0, strict=True)
     retry_missing:bool=False
-    provider:Literal['configured','google-gemini']='configured'
+    provider:Literal['configured','google-gemini','kokoro-local']='configured'
 
 
 def _learners_topic(learner: int, topic_id: int) -> dict:
@@ -497,9 +497,13 @@ def reader_narration(payload: ReaderNarrationRequest):
         if provider in ("google-gemini", "kokoro-local", "elevenlabs", "inworld"):
             from tutoring.narration import generate
             subject = store().get("subjects", topic["subject_id"])
-            return generate(context(), topic, guide, voice=voice, rate=rate, dry_run=payload.dry_run,
-                            language=audio_mod.language_of(store(), subject), maximum_usd=payload.maximum_usd,
-                            **({'provider':selected_provider} if selected_provider else {}), **repair_options)
+            result = generate(context(), topic, guide, voice=voice, rate=rate, dry_run=payload.dry_run,
+                              language=audio_mod.language_of(store(), subject), maximum_usd=payload.maximum_usd,
+                              **({'provider': selected_provider} if selected_provider else {}), **repair_options)
+            if selected_provider == 'kokoro-local' and not payload.dry_run and result.get('job_status') == 'ready':
+                from tutoring.imported_audio import prefer
+                prefer(context(), topic, guide, result['track_id'])
+            return result
         if payload.dry_run:
             return audio_mod.generate(context(), store_tx_readonly(), topic, guide, voice=voice, rate=rate, dry_run=True)
         with write("tutor.guide_audio", f"Guided lesson voice for {topic['title']}") as tx:
@@ -784,15 +788,9 @@ def _prepare_reader_guide(payload: ReaderGuideRequest, background_tasks: Backgro
     from tutoring import library_materials
     shared_book = library_materials.book_for(store(), subject['id'])
     if shared_book:
-        own = learner_context
-        learner_context = library_materials.neutral_context(context(), own)
+        learner_context = library_materials.preparation_context(context(), learner_context)
         if library_materials.reuse_enabled(context()):
             child = {'name': 'the reader'}
-        else:
-            # Each child gets a lesson of their own, so it is written for this child, as in
-            # any other subject. Only a lesson saved for the next child stays neutral.
-            learner_context.update({k: own[k] for k in ('preferences', 'learning_memory', 'studied_elsewhere', 'family_tutoring')
-                                    if own.get(k)})
     from tutoring import page_script as teaching_script
     learner_context['preparation_policy']=teaching_script.VERSION
     from tutoring.navigation import checked_selections, selections

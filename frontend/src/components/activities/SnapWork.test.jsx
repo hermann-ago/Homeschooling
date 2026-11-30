@@ -31,14 +31,14 @@ it('opens the camera as soon as the step appears so one press takes the photo', 
   Object.defineProperties(video, { videoWidth: { value: 1920 }, videoHeight: { value: 1080 } });
   fireEvent.loadedData(video);
   fireEvent.click(screen.getByRole('button', { name: /Photo of all 3/ }));
-  expect((await screen.findByAltText('The photo you took')).getAttribute('src')).toBe('blob:work-preview');
-  expect(makePreview).toHaveBeenCalledWith(expect.any(Blob));
+  await screen.findByText('Sending your photo…');
+  expect(makePreview).not.toHaveBeenCalled();
   expect(draw).toHaveBeenCalledWith(video, 0, 0, 1920, 1080);
   await waitFor(() => expect(onSnap).toHaveBeenCalledOnce(), { timeout: 3000 });
   expect(onSnap.mock.calls[0][0].type).toBe('image/jpeg');
   expect(navigator.mediaDevices.getUserMedia).toHaveBeenCalledOnce();
   unmount();
-  expect(revokePreview).toHaveBeenCalledWith('blob:work-preview');
+  expect(revokePreview).not.toHaveBeenCalled();
 });
 
 it('keeps the camera on for the next photo step instead of starting it again', async () => {

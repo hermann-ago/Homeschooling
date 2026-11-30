@@ -119,7 +119,12 @@ Turns:
   the right option. It is teacher-only and lets the app check the child's choice at once.
 - book_work: an original exercise, with document_id and its PDF page; one
   turn can group the parts of one exercise. items lists the printed labels of
-  the items the turn covers, as printed (for example ["10", "11"]). answer and answer_page are
+  the items the turn covers, as printed (for example ["10", "11"]).
+  spoken_directions is the exact opening of prompt that gives the instruction
+  for independent calculations or number exercises. Keep the full problems in
+  prompt and their answer controls so the child can see them. Use an empty string
+  for a problem with no separate directions, or null for ordinary read-aloud work.
+  answer and answer_page are
   teacher-only: copy this exercise's answers from the ANSWER KEY PAGES,
   numbered as printed (for example "3. Mehmed; 4. Istanbul"), with the key's
   PDF page; null when no key page covers it. The child never sees them.

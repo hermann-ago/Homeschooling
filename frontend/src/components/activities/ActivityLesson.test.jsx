@@ -21,6 +21,18 @@ beforeEach(() => { vi.resetAllMocks(); window.localStorage.clear(); api.state.mo
 afterEach(cleanup);
 
 describe('Shared activity lesson', () => {
+  it('continues after an introduction and waits at the next question', async () => {
+    const intro = makeActivity({ kind: 'introduce', content: { text: 'Welcome.' }, interaction: { id: 'intro', status: 'ready_to_continue' } });
+    api.state.mockResolvedValue(makeState(intro));
+    api.event.mockResolvedValue(makeState(makeActivity({ id: 'question' }), { revision: 2 }));
+    let finished;
+    show({ renderNarration: ({ complete }) => { finished = complete; return null; } });
+    await waitFor(() => expect(finished).toBeTypeOf('function'));
+    await act(async () => { await finished(); });
+    expect(api.event).toHaveBeenCalledTimes(1);
+    expect(finished).toBeUndefined();
+  });
+
   it.each([
     ['introduce', 'pending', false, 'Continue lesson'],
     ['read_source', 'answered', false, 'Continue lesson'],

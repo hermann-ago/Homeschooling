@@ -4,7 +4,6 @@ import { Camera, CameraOff, Focus, ImagePlus, Keyboard } from 'lucide-react';
 import { Button } from '../../ui';
 import { useWorkCamera } from './sharedCamera';
 
-const SEND_AFTER = 1200;
 // A photo the camera thinks is soft is sent too, a little later so it can be retaken: the tutor's reader
 // decides whether the page can be read, and asks for a new photo when it cannot.
 const SEND_SOFT_AFTER = 2500;
@@ -15,8 +14,7 @@ const TYPES = ['image/jpeg', 'image/png', 'image/webp'];
  * as the tutor has finished reading the step (`holdCamera` until then, so the
  * preview does not cover the text; the photo button opens it early), and the
  * camera has found the page by the time the child finishes writing. One press
- * takes a sharp picture, and it sends itself after a moment unless the child
- * retakes it. Without a live
+ * sends a sharp picture immediately. A soft picture can be retaken before it sends. Without a live
  * camera (plain HTTP, no webcam) the device's own camera or photo picker
  * stands in. Where the camera allows it, a Focus button finds the sharpest focus
  * and keeps it for the lesson, until it is pressed again.
@@ -33,7 +31,7 @@ export default function SnapWork({ onSnap, busy, holdCamera = false, label = 'Ph
   const acted = useRef(false);
   const opened = useRef(live && !holdCamera);
   const file = useRef(null);
-  const cameraOn = ['camera', 'focusing', 'taken', 'blurry'].includes(stage);
+  const cameraOn = ['camera', 'focusing', 'blurry'].includes(stage);
   const { attach, take: shoot, error: cameraError, focus } = useWorkCamera(live && cameraOn);
   const [focusNote, setFocusNote] = useState('');
   const showVideo = stage === 'camera' || stage === 'focusing';
@@ -62,8 +60,8 @@ export default function SnapWork({ onSnap, busy, holdCamera = false, label = 'Ph
   const sendRef = useRef(send);
   useEffect(() => { sendRef.current = send; });
   useEffect(() => {
-    if (stage !== 'taken' && stage !== 'blurry') return undefined;
-    const timer = setTimeout(() => sendRef.current(), stage === 'blurry' ? SEND_SOFT_AFTER : SEND_AFTER);
+    if (stage !== 'blurry') return undefined;
+    const timer = setTimeout(() => sendRef.current(), SEND_SOFT_AFTER);
     return () => clearTimeout(timer);
   }, [stage]);
   // Space reaches the step's main button by itself; focus follows only the child's own presses.
@@ -78,8 +76,12 @@ export default function SnapWork({ onSnap, busy, holdCamera = false, label = 'Ph
     shot.canvas.toBlob((blob) => {
       if (!blob) { setError('The picture could not be taken. Please try again.'); setStage('camera'); return; }
       file.current = new File([blob], `work-${Date.now()}.jpg`, { type: 'image/jpeg' });
-      setPreview(URL.createObjectURL(blob));
-      setStage(shot.blurry ? 'blurry' : 'taken');
+      if (shot.blurry) {
+        setPreview(URL.createObjectURL(blob));
+        setStage('blurry');
+      } else {
+        void send();
+      }
     }, 'image/jpeg', 0.9);
   };
   const chosen = (picked) => {
@@ -129,10 +131,6 @@ export default function SnapWork({ onSnap, busy, holdCamera = false, label = 'Ph
       {extras}
       <Button ref={main} data-lesson-primary variant="primary" icon={Camera} disabled={busy || !ready || stage === 'focusing' || focus.focusing} onKeyDown={repeat} onClick={() => act(take)}>
         {stage === 'focusing' || focus.focusing ? 'Focusing…' : ready ? label : 'Opening the camera…'}</Button>
-    </>}
-    {stage === 'taken' && <>
-      <p role="status" className="text-sm font-semibold text-action">Sending…</p>
-      <Button onClick={() => act(() => { file.current = null; setStage('camera'); })}>Retake</Button>
     </>}
     {stage === 'blurry' && <>
       <p role="status" className="text-sm font-semibold text-problem">That photo looks a little blurry. Sending it…</p>

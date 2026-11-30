@@ -91,7 +91,12 @@ def generate(ctx, topic, passage, *, voice=None, rate=.9, language="en-US", dry_
 
 def _generate(ctx, topic, passage, voice, rate, language, dry_run, purpose):
     from .audio import validate_manifest
-    sections = chunks(passage["sentences"])
+    sentences = passage["sentences"]
+    boundaries = {activity['start_sentence'] for activity in passage.get('activities', [])}
+    if boundaries:
+        from .aligned_audio import spoken_text
+        sentences = [{**row, 'text': spoken_text(row['text'], language)} for row in sentences]
+    sections = chunks(sentences, boundaries)
     ids = [part_key(text, voice, language, rate) for _, _, text in sections]
     key = hashlib.sha256(json.dumps([passage["passage_sha256"], purpose, ids,
                                     [(first, count) for first, count, _ in sections], 3]).encode()).hexdigest()

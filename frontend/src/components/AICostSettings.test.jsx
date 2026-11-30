@@ -156,3 +156,15 @@ it('shows tracked costs without app spending controls or permission toggles', as
     expect(api.aiSettings.mock.calls[0][0]).not.toHaveProperty(field);
   }
 });
+
+it('can restore the previous photo routing after switching to Luna', async () => {
+  api.aiStatus.mockResolvedValue({ ...status, photo_model: 'luna' });
+  render(<DeviceContext.Provider value={{ host: true }}><AICostSettings /></DeviceContext.Provider>);
+  const reader = await screen.findByRole('combobox', { name: 'OpenAI photo reader' });
+  expect(reader.value).toBe('luna');
+  fireEvent.change(reader, { target: { value: 'balanced' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save teaching and voice settings' }));
+  await waitFor(() => expect(api.aiSettings).toHaveBeenCalledWith(expect.objectContaining({
+    provider: 'openai', photo_model: 'balanced',
+  })));
+});

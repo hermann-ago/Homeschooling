@@ -5,12 +5,12 @@ import re
 from typing import Literal, Union
 from pydantic import Field, model_validator
 from .activities import Content
+from .speech_text import book_work_directions
 from .teaching_script import Say, Ask, Response, _response
 from . import book_questions, extra_questions
 
-# 3: one composed prompt (lesson_prompt.py) and sentence references in PDF
-# lessons; 2: stacked policy blocks, transcribed readings only.
-VERSION = 'original-pages-3'
+# 4: workbook directions can be voiced separately from the printed problems.
+VERSION = 'original-pages-4'
 # A compiled reading segment holds at most 12,000 characters (guide.GuideSegment).
 READING_CHUNK = 11000
 
@@ -51,6 +51,7 @@ class BookWork(Content):
     document_id: int = Field(ge=1)
     page: int = Field(ge=1)
     prompt: str = Field(min_length=1, max_length=8000)
+    spoken_directions: str | None = Field(None, max_length=8000)
     # The printed item labels this turn covers ("10", "B3"), checked against
     # the lesson's exercise assignment when its pages are shared.
     items: list[str] = Field(default_factory=list, max_length=30)
@@ -189,8 +190,11 @@ def compile_script(value, passage, context, language):
                 content['book_name'] = page.get('book_name') or 'Your book'
             if turn.video and context.get('lesson_video'):
                 content['video_here'] = True
+            spoken = turn.prompt
+            if turn.response.format != 'observe' or turn.spoken_directions is not None:
+                spoken = book_work_directions(turn.prompt, turn.spoken_directions, language)
             segments.append({'type': 'activity', 'activity_kind': 'explain_or_observe' if observation else 'request_book_work',
-                'content': content, 'origin': 'required_book',
+                'content': content, 'origin': 'required_book', **({'narration': spoken} if spoken != turn.prompt else {}),
                 'source_refs': [{'document_id': turn.document_id, 'page': turn.page}]})
     check_assigned_items(script, context.get('exercise_assignment'))
     segments.append({'type': 'recap', 'text': script.closing})

@@ -4,8 +4,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
-const mocks = vi.hoisted(() => ({ start: vi.fn(), repeat: vi.fn(), event: vi.fn(), buildNarration: vi.fn(), activityProps: null, readingProps: null, readingFixture: null, complete: vi.fn() }));
-vi.mock('../../api/tutor', () => ({ tutorApi: { startInteractive: mocks.start, buildNarration: mocks.buildNarration } }));
+const mocks = vi.hoisted(() => ({ start: vi.fn(), repeat: vi.fn(), event: vi.fn(), buildNarration: vi.fn(), audioManifest: vi.fn(), preloadAudioPart: vi.fn(), activityProps: null, readingProps: null, readingFixture: null, complete: vi.fn() }));
+vi.mock('../../api/tutor', () => ({ tutorApi: { startInteractive: mocks.start, buildNarration: mocks.buildNarration, audioManifest: mocks.audioManifest, preloadAudioPart: mocks.preloadAudioPart } }));
 vi.mock('../../api/activities', () => ({ activitiesApi: { event: mocks.event, repeat: mocks.repeat } }));
 vi.mock('./ActivityLesson', () => ({ default: (props) => {
   mocks.activityProps = props;
@@ -124,6 +124,18 @@ it('passes the current source range to narration and separates reading completio
   expect(mocks.complete).not.toHaveBeenCalled();
   act(() => mocks.readingProps.onReadingEnd());
   expect(mocks.complete).toHaveBeenCalledTimes(1);
+  expect(mocks.event).not.toHaveBeenCalled();
+});
+
+it('preloads the recording after all questions covered by the current photo', async () => {
+  const track = { track_id: 'voice', provider: 'inworld', synchronized: true, status: 'ready' };
+  mocks.audioManifest.mockResolvedValue({ tracks: [0, 1, 2, 3].map(startSentence => ({ startSentence, sentenceStarts: [0] })) });
+  const activities = ['current', 'covered', 'next'].map((id, i) => ({ id, kind: 'ask_question', status: 'pending', start_sentence: i + 1 }));
+  show({ session: 's1', guide: { ...guide, audio: [track], activities } });
+  act(() => mocks.activityProps.onState({ session_id: 's1', playback: {}, activities,
+    active_activity: { ...activities[0], together: [activities[1]] } }));
+  await waitFor(() => expect(mocks.preloadAudioPart).toHaveBeenCalledWith('voice', 3));
+  expect(mocks.activityProps.nextPreview).toBe('Future');
   expect(mocks.event).not.toHaveBeenCalled();
 });
 

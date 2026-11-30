@@ -46,6 +46,35 @@ def test_one_purchase_produces_multiple_safe_activity_clips_and_cached_replay(ha
     assert h.call('GET', f"/api/tutor/audio/{made['track_id']}/manifest").json()['timing'] == 'local-alignment'
 
 
+@pytest.mark.parametrize('language,printed,spoken', [
+    ('en-US', 'Skip count backward by 5s.', 'Skip count backward by fives.'),
+    ('en-US', 'Count by 20s.', 'Count by twenties.'),
+    ('pt-BR', 'A 2a edição.', 'A segunda edição.'),
+    ('pt-BR', 'Leia a 21.ª edição.', 'Leia a vigésima primeira edição.'),
+    ('pt-BR', '(...)', 'Trecho omitido.'),
+])
+def test_printed_notation_uses_the_same_spoken_form_for_recording_and_alignment(
+        harness, monkeypatch, language, printed, spoken):
+    topic, passage = prepared(harness, monkeypatch)
+    passage['sentences'][0]['text'] = printed
+    passage['passage_sha256'] = guide.guide_sha(passage['sentences'])
+    calls = []
+    enable_voice(harness, lambda request: calls.append(json.loads(request.content)) or audio_response())
+    original_align = narration_alignment.align
+
+    def align(ctx, data, rows, lang):
+        assert rows[0]['text'] == spoken
+        return original_align(ctx, data, rows, lang)
+
+    monkeypatch.setattr(narration_alignment, 'align', align)
+    preview = aligned_audio.generate(harness.ctx, topic, passage, language=language, dry_run=True)
+    assert preview['allowed'] and not calls
+    made = aligned_audio.generate(harness.ctx, topic, passage, language=language)
+    assert made['job_status'] == 'ready'
+    assert spoken in calls[0]['input'][0]['content'][0]['text']
+    assert passage['sentences'][0]['text'] == printed
+
+
 @pytest.mark.parametrize('aligned',[False,True])
 def test_free_estimate_stays_responsive_during_another_voice_purchase(harness,monkeypatch,aligned):
     import threading

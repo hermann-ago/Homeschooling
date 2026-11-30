@@ -37,10 +37,18 @@ def reader(result='Correct', answer='He united the tribes', uncertain=False, fee
     return read
 
 
-def test_a_photo_moves_the_lesson_on_and_a_right_answer_turns_green(harness, monkeypatch):
+@pytest.mark.parametrize('photo_model,reader_model', [('balanced', 'gpt-6.1-sol'), ('luna', 'gpt-6-luna')])
+def test_a_photo_moves_the_lesson_on_and_a_right_answer_turns_green(harness, monkeypatch, photo_model, reader_model):
     engine, state, question = lesson(harness, monkeypatch)
     assert state['active_activity']['snap'] is True
-    monkeypatch.setattr(harness.ctx.ai, 'generate', reader())
+    saved = harness.call('PUT', '/api/ai/settings', json={'photo_model': photo_model})
+    assert saved.json()['photo_model'] == photo_model
+
+    def read(prompt, **kwargs):
+        assert harness.ctx.ai.selection() == ('openai', reader_model)
+        return reader()(prompt, **kwargs)
+
+    monkeypatch.setattr(harness.ctx.ai, 'generate', read)
     evidence = photo(harness, state)
     state = event(engine, engine.state(state['session_id']), 'snap_work', {'evidence_ids': [evidence]})
     assert state['active_activity']['kind'] == 'close_lesson' and state['checking'] is False
@@ -53,6 +61,59 @@ def test_a_photo_moves_the_lesson_on_and_a_right_answer_turns_green(harness, mon
     assert response['method'] == 'photo' and response['status'] == 'assessed' and response['evidence_ids'] == [evidence]
     state = event(engine, state, 'finish')
     assert harness.ctx.store.get('tutor_sessions', state['session_id'])['status'] == 'completed'
+
+
+@pytest.mark.parametrize('model_answer,uncertain,verdict', [
+    ('81,234\n62', False, 'Correct'),
+    ('81,234\n61', False, 'Not yet'),
+    ('81,234', False, 'Unreadable'),
+    ('81,234\n62', True, 'Unreadable'),
+])
+def test_keyed_whole_number_photo_uses_luna_without_sending_the_key(harness, monkeypatch, model_answer, uncertain, verdict):
+    import httpx
+    import json
+    from services.ai_provider import DEFAULT_MODEL
+
+    engine, state, question = lesson(harness, monkeypatch)
+    monkeypatch.setattr(photo_check, '_key', lambda *_: {
+        'answer_key': '81,234; 62', 'answer_items': ['81,234', '62']})
+    with harness.ctx.store.transaction() as tx:
+        current = tx.get('lesson_actions', question['id'])
+        tx.update('lesson_actions', question['id'], {'activity_content': {
+            **current['activity_content'], 'evidence_requirement': 'answer', 'require_reasoning': False}})
+    calls = []
+    monkeypatch.setenv('OPENAI_API_KEY', 'test-openai-never-real')
+    def respond(request):
+        assert request.url.path == '/v1/responses'
+        body = json.loads(request.content)
+        calls.append(body)
+        assert body['model'] == DEFAULT_MODEL
+        assert body['prompt_cache_options'] == {'mode': 'explicit'}
+        assert body['text']['format']['name'] == 'NumberPhotoReplyExact'
+        assert '81,234' not in body['input'][0]['content'][0]['text']
+        reply = json.dumps({'items': [{
+            'item_id': question['action_id'], 'answer': model_answer, 'uncertain': uncertain}]})
+        return httpx.Response(200, json={'status': 'completed', 'usage': {'input_tokens': 100, 'output_tokens': 10},
+            'output': [{'content': [{'type': 'output_text', 'text': reply}]}]})
+    harness.ctx.ai.http = httpx.Client(transport=httpx.MockTransport(respond))
+    state = snap(harness, engine, engine.state(state['session_id']))
+    assert len(calls) == 1
+    job = next(j for j in harness.ctx.store.find('activity_jobs', session_id=state['session_id']) if j['kind']=='photo_check')
+    assert job['result']['items'][0]['result'] == verdict
+    assert job['input_snapshot']['model'] == DEFAULT_MODEL
+
+
+def test_non_numeric_work_keeps_the_careful_reader():
+    task = {'item_id': 'a1', 'evidence': 'answer', 'answer_format': 'text',
+            'teacher_key': {'answer_key': '4; 5', 'answer_items': ['4', '5']}}
+    assert photo_check.number_keys([task]) == {'a1': ['4', '5']}
+    assert not photo_check.number_keys([{**task, 'teacher_key': {
+        'answer_key': '4,000', 'answer_items': ['4,000']}}], 'pt-BR')
+    for evidence in ('spelling', 'handwriting', 'marks', 'written_steps', 'diagram'):
+        assert not photo_check.number_keys([{**task, 'evidence': evidence}])
+    assert not photo_check.number_keys([{**task, 'require_reasoning': True}])
+    assert not photo_check.number_keys([{**task, 'teacher_key': {
+        'answer_key': '4 + 5 = 9', 'answer_items': ['4', '5', '9']}}])
 
 
 def test_a_wrong_answer_waits_in_the_tracker_and_can_be_fixed_then_returns(harness, monkeypatch):
@@ -126,33 +187,49 @@ def test_a_failed_check_keeps_the_photo_and_retries(harness, monkeypatch):
     assert state['progress']['items'][0]['outcome'] == 'first_try'
 
 
-def test_one_photo_covers_a_whole_true_or_false_set_with_separate_results(harness, monkeypatch):
+@pytest.mark.parametrize('formats,single,labeled', [
+    (('true_false', 'true_false', 'true_false'), False, False),
+    (('true_false', None, None), False, False),
+    (('true_false', None, None), True, False),
+    ((None, None, None), False, True),
+])
+def test_one_photo_covers_same_page_exercises_with_separate_results(harness, monkeypatch, formats, single, labeled):
     engine, state, _ = lesson(harness, monkeypatch)
-    statements = ('The Mongols lived in tents.', 'Genghis Khan was born in Rome.', 'The tribes were united.')
-    for statement in statements:
-        state = invoke(engine, state, content={'prompt': statement, 'answer_format': 'true_false'})
+    prompts = ('The Mongols lived in tents.', 'Where was Genghis Khan born?',
+               'What did he unite?', 'Write the name of a tribe.')
+    for prompt, answer_format in zip(prompts, (*formats, None), strict=True):
+        state = invoke(engine, state, content={'prompt': prompt, **({'answer_format': answer_format} if answer_format else {})})
     rows = sorted((a for a in harness.ctx.store.find('lesson_actions', session_id=state['session_id'])
-                   if a['prompt'] in statements and (a.get('activity_content') or {}).get('answer_format') == 'true_false'),
-                  key=lambda a: statements.index(a['prompt']))
+                   if a['prompt'] in prompts), key=lambda a: prompts.index(a['prompt']))
     with harness.ctx.store.transaction() as tx:
         for order, row in enumerate(rows):
-            tx.update('lesson_actions', row['id'], {'origin': 'required_book', 'source_refs': [{'document_id': 1, 'page': 9}],
-                                                    'parent_activity_id': None, 'activity_order': -300 + order})
+            ref = {'document_id': 1, 'page': 9 if labeled or order < 3 else 10}
+            if labeled:
+                ref['quote'] = (f'Answer these: {chr(97 + order)}. {row["prompt"]}' if order < 3
+                                else f'Complete the next exercise: a. {row["prompt"]}')
+            tx.update('lesson_actions', row['id'], {'origin': 'required_book', 'source_refs': [ref],
+                      'parent_activity_id': None, 'activity_order': -300 + order})
         tx.update('lesson_playback', state['session_id'], {'action_id': rows[0]['action_id']})
     state = engine.state(state['session_id'])
 
+    submitted = rows[:1] if single else rows[:3]
+
     def read(prompt, **kwargs):
-        assert photo_check.TOGETHER.format(n=3) in prompt  # one photo is meant to show all three
-        return {'items': [{'item_id': row['action_id'], 'answer': 'T', 'uncertain': False,
-                           'result': 'Not yet' if index == 1 else 'Correct', 'feedback': 'Checked.'} for index, row in enumerate(rows)]}
+        assert (photo_check.TOGETHER.format(n=3) in prompt) is (not single)
+        return {'items': [{'item_id': row['action_id'], 'answer': 'An answer', 'uncertain': False,
+                           'result': 'Not yet' if index == 1 else 'Correct', 'feedback': 'Checked.'}
+                          for index, row in enumerate(submitted)]}
+
     monkeypatch.setattr(harness.ctx.ai, 'generate', read)
-    # The child is shown every question the one photo covers, not just the first.
     assert state['active_activity']['id'] == rows[0]['action_id']
-    assert state['active_activity']['together'] == [{'id': row['action_id'], 'prompt': row['prompt']} for row in rows[1:]]
-    state = snap(harness, engine, state)
+    assert state['active_activity']['together'] == [{'id': row['action_id'], 'prompt': row['prompt']} for row in rows[1:3]]
+    evidence = photo(harness, state)
+    payload = {'evidence_ids': [evidence], **({'single_item': True} if single else {})}
+    event(engine, engine.state(state['session_id']), 'snap_work', payload)
     statuses = [harness.ctx.store.get('lesson_actions', row['id'])['status'] for row in rows]
-    assert statuses == ['answered', 'fix', 'answered']
-    assert len(harness.ctx.store.find('activity_jobs', session_id=state['session_id'], kind='photo_check')) == 1
+    assert statuses == (['answered', 'pending', 'pending', 'pending'] if single else ['answered', 'fix', 'answered', 'pending'])
+    jobs = harness.ctx.store.find('activity_jobs', session_id=state['session_id'], kind='photo_check')
+    assert len(jobs) == 1 and jobs[0]['input_snapshot']['items'] == [row['action_id'] for row in submitted]
 
 
 def test_a_running_check_holds_the_finish_and_a_stale_result_is_not_applied(harness, monkeypatch):

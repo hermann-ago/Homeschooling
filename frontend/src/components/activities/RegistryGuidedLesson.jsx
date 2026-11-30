@@ -19,7 +19,7 @@ import FeedbackVoice from '../FeedbackVoice';
 import SessionNarrationControls from './SessionNarrationControls';
 import { operationId, readSaved, storageKey, writeSaved } from './durable';
 import { narrationPlace, narrationRange, sentencePieces } from './narrationRange';
-import { requestReadFrom } from '../../utils/readAlong';
+import { partForSentence, requestReadFrom } from '../../utils/readAlong';
 
 const VOICE_WAIT = 10000; // an autoplay that has not started by then is not coming
 
@@ -61,7 +61,7 @@ function ActivityReading({ activity, state, guide, activeIndex, onActiveIndex, l
   }, [headless]);
   const changed = useCallback((next) => {
     cursor.current = next; writeSaved(key, next); onCursor(next, activity.id);
-    if (!timer.current) timer.current = window.setTimeout(() => { timer.current = null; save(); }, 1000);
+    if (!timer.current) timer.current = window.setTimeout(() => { timer.current = null; save(); }, 10000);
   }, [key, onCursor, save, activity.id]);
   useEffect(() => {
     const hide = () => { if (document.visibilityState === 'hidden') save(); };
@@ -190,11 +190,27 @@ export default function RegistryGuidedLesson({ guide, learner, topic, session, s
     seenReplies.current=null;setFeedbackRequest(null);
   }, [sessionId]);
   const client = useQueryClient();
+  const [nextStep, setNextStep] = useState(null);
+  const nextSentence = nextStep?.start_sentence;
+  useEffect(() => {
+    if (!selectedSource || nextSentence == null) return;
+    let active = true;
+    tutorApi.audioManifest(selectedSource).then((manifest) => {
+      const parts = manifest.tracks || [];
+      const index = partForSentence(parts, nextSentence);
+      if (active && index >= 0 && !parts[index].fallback) tutorApi.preloadAudioPart(selectedSource, index);
+    }).catch(() => {}); // Normal playback retries a failed prefetch on demand.
+    return () => { active = false; };
+  }, [selectedSource, nextSentence]);
   const handleState = useCallback((next) => {
     if (next.session_id !== currentSession.current) return;
     setNavigation(next.attempt_navigation || null);
     const activity = next.active_activity;
     activePlace.current = narrationPlace(activity);
+    const covered = new Set([activity?.id, ...(activity?.together || []).map((item) => item.id)]);
+    const upcoming = (next.activities || []).find((item) => item.status === 'pending' && !item.parent_activity_id && !covered.has(item.id));
+    const planned = upcoming && guide.activities?.find((item) => item.id === upcoming.id);
+    setNextStep(activity && !activity.fix && !activity.parent_activity_id && !next.on_break ? planned : null);
     const messages=(activity?.messages || []).filter((message)=>!(activity.interaction?.is_replay || activity.interaction?.replay_of) || message.sequence>activity.interaction.dialogue_start_sequence);
     const reply=[...messages].reverse().find((message)=>message.role==='teacher');
     if (seenReplies.current && reply && !seenReplies.current.has(reply.id)) setFeedbackRequest({sessionId:next.session_id,id:reply.id});
@@ -211,7 +227,7 @@ export default function RegistryGuidedLesson({ guide, learner, topic, session, s
       setFinished(true);
       completed.current = true; client.invalidateQueries(); onFinished?.();
     }
-  }, [client, onActiveIndex, onFinished]);
+  }, [client, guide.activities, onActiveIndex, onFinished]);
   const setCursor = useCallback((cursor, activityId) => {
     if (activeActivity.current === activityId) readingCursor.current = cursor;
   }, []);
@@ -253,7 +269,7 @@ export default function RegistryGuidedLesson({ guide, learner, topic, session, s
     // Not started yet: the recording may still be loading for this step's autoplay.
     return playRequest?.session === sessionId && playRequest.place === place && voiceWaitOver !== playRequest.token;
   };
-  const narration = ({ activity, state, busy }) => {
+  const narration = ({ activity, state, busy, complete }) => {
     if (!activity || state.status === 'completed') return null;
     const range = narrationRange(guide, activity);
     const available = Boolean(!busy && range && transport?.place === narrationPlace(activity) && transport.available);
@@ -283,7 +299,7 @@ export default function RegistryGuidedLesson({ guide, learner, topic, session, s
     return <div className="tutor-narration-controls">
       {range && activity.kind !== 'read_source' && <ActivityReading key={`${state.session_id}.${narrationPlace(activity)}`} headless
         activity={{ ...activity, start_sentence: range.start, end_sentence: range.end }} state={state} guide={guide}
-        activeIndex={activeIndex} onActiveIndex={onActiveIndex} language={language} complete={() => {}} onCursor={setCursor}
+        activeIndex={activeIndex} onActiveIndex={onActiveIndex} language={language} complete={complete} onCursor={setCursor}
         selectedSource={selectedSource} selectedSpeed={selectedSpeed}
         onTransport={setTransport} autoPlayRequest={playRequest?.session === state.session_id && playRequest.place === narrationPlace(activity) ? playRequest.token : 0} />}
       <p className={routine ? 'sr-only' : 'text-xs text-muted'}>{voiceLabel}</p>
@@ -338,8 +354,10 @@ export default function RegistryGuidedLesson({ guide, learner, topic, session, s
         : <Button data-lesson-start variant="primary" disabled={busy || closed} onClick={start}>{busy ? 'Opening lesson and preparing its voice…' : 'Start lesson'}</Button>}
       {problem && <p role="alert" className="text-sm text-problem">{problem}</p>}
     </div></div> : <ActivityLesson key={sessionId} sessionId={sessionId} language={language} onState={handleState}
+      nextPreview={['introduce', 'read_source', 'explain_or_observe', 'ask_question', 'request_book_work'].includes(nextStep?.kind)
+        ? guide.sentences[nextSentence]?.text : null}
       onRepeat={repeat} onContinue={advance} onPauseNarration={pauseNarration} getNarrationCursor={getCursor} renderReading={reading} renderSpokenText={spokenText} renderNarration={narration} isVoicePending={voicePending} renderSessionControls={sessionControls}
-      renderFeedback={({message,history=false,play=false})=>feedbackVoice && ['google-gemini','elevenlabs','kokoro-local','inworld'].includes(feedbackVoice.provider) ? <FeedbackVoice key={`${message.id}.${selectedSource}`} session={sessionId} message={message} language={language} trackId={selectedSource} speed={selectedSpeed} autoPlay={play || (!history && settings.feedbackAudio !== false && feedbackRequest?.sessionId===sessionId && feedbackRequest.id===message.id)} /> : !history && <p className="mt-2 text-xs text-muted">This reply is text-only with the selected narrator.</p>}
+      renderFeedback={({message,history=false,play=false,complete})=>feedbackVoice && ['google-gemini','elevenlabs','kokoro-local','inworld'].includes(feedbackVoice.provider) ? <FeedbackVoice key={`${message.id}.${selectedSource}`} session={sessionId} message={message} onComplete={complete} language={language} trackId={selectedSource} speed={selectedSpeed} autoPlay={play || (!history && settings.feedbackAudio !== false && feedbackRequest?.sessionId===sessionId && feedbackRequest.id===message.id)} /> : !history && <p className="mt-2 text-xs text-muted">This reply is text-only with the selected narrator.</p>}
       sessionNotice={<>{newerVersion?.session_id === sessionId && <NewerVersionNotice newer={newerVersion} onSwitched={onStarted} />}<LessonVoiceStatus compact guide={guide} learner={learner} topic={topic} session={sessionId} closed={closed} onChanged={onVoiceBuilt}/></>} onSource={onSource} options={options} completionActions={finished ? completionActions : null} />}
   </div>;
 }

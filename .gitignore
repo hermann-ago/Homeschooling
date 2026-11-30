@@ -55,3 +55,4 @@ node_modules/
 # Local screenshots, lesson exports, provider replies and browser attachments
 tmp/
 .codex-remote-attachments/
+.codex-attachments/

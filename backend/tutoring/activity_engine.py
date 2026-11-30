@@ -369,9 +369,8 @@ class ActivityEngine:
             waiting = (active.get("interaction") or {}).get("status") in ("awaiting_work", "awaiting_input", "awaiting_followup")
             active["snap"] = bool(not _paced(playback) and photo_check.snappable(active_row) and waiting)
             if active["snap"] or active["paced"]:
-                # One photo (or one Done) covers the rest of the practice section too, so the
-                # child is shown, and told, every question it covers, not just the first.
-                together = self._section_group(self.db, session, active_row)[1:]
+                group = self._photo_group if active["snap"] else self._section_group
+                together = group(self.db, session, active_row)[1:]
                 if together:
                     active["together"] = [{"id": a["action_id"], "prompt": capture_content(self.ctx, a).get("prompt") or a["prompt"]}
                                           for a in together]
@@ -906,9 +905,11 @@ class ActivityEngine:
                         raise TutorError("Reading position belongs to a reading activity")
                     self._save_cursor(tx, session_id, action, payload)
                     if event_type == "reading_done" or payload.get("reading_finished"):
-                        tx.update("lesson_actions", action["id"], {"status": "answered"})
+                        action = tx.update("lesson_actions", action["id"], {"status": "answered"})
                         tx.update("activity_interactions", interaction["id"], {"status": "completed"})
                         tx.update("lesson_playback", session_id, {"sentence_index": (action.get("end_sentence") or 0) + 1})
+                        if event_type == "reading_done" and payload.get("advance") is True:
+                            self._continue(tx, session, action, interaction)
                 elif event_type == "reveal":
                     if action["activity_kind"] != "predict_then_check" or interaction["status"] != "awaiting_reveal":
                         raise TutorConflict("Save a prediction and its reason before revealing the source")
@@ -1309,8 +1310,7 @@ class ActivityEngine:
         self._continue(tx, session, action, interaction)
 
     def _section_group(self, tx, session, action):
-        """This exercise and the still-pending rest of its practice section
-        (same page and format): one press or one photo covers them together."""
+        """The still-pending practice section for paced book work."""
         from .exercise_sections import sections
         actions = self._main_sequence(tx.find("lesson_actions", session_id=session["id"]))
         grouped = sections([{**a, "activity_content": capture_content(self.ctx, a)} for a in actions])
@@ -1322,6 +1322,43 @@ class ActivityEngine:
                 break
             if later["status"] == "pending":
                 group.append(later)
+        return group
+
+    def _photo_group(self, tx, session, action):
+        """Answer consecutive paper exercises on one page with one photo."""
+        from .page_work import exercise_part, location
+        from .photo_check import fixing, hands_on, snappable
+
+        def photo_page(item):
+            if fixing(item) or not snappable(item):
+                return None
+            if item["activity_kind"] not in ("ask_question", "request_book_work", "explain_thinking") and not hands_on(item):
+                return None
+            content = capture_content(self.ctx, item)
+            interaction = self._interaction(tx, session["id"], item["action_id"])
+            if content.get("video_here") or content.get("video"):
+                return None
+            if interaction and interaction["status"] not in ("awaiting_work", "awaiting_input"):
+                return None
+            pages = location(self, {**item, "activity_content": content}, db=tx)
+            return pages if len(pages) == 1 else None
+
+        group = [action]
+        page = photo_page(action)
+        if page is None:
+            return group
+        part = exercise_part(action)
+        actions = self._main_sequence(tx.find("lesson_actions", session_id=session["id"]))
+        start = next(i for i, a in enumerate(actions) if a["id"] == action["id"])
+        for item in actions[start + 1:]:
+            if photo_page(item) != page:
+                break
+            next_part = exercise_part(item)
+            if part or next_part:
+                if not part or not next_part or next_part["instruction"] != part["instruction"] or ord(next_part["label"]) != ord(part["label"]) + 1:
+                    break
+            group.append(item)
+            part = next_part
         return group
 
     def _done_in_book(self, tx, session, action, interaction):
@@ -1535,8 +1572,7 @@ class ActivityEngine:
             return self.state(session_id)
         try:
             if not job:
-                with self.ctx.ai.reading_handwriting():
-                    provider, model = self.ctx.ai.selection()
+                provider, model = self.ctx.ai.photo_selection()
                 evidence = [self.db.get("evidence_files", eid) for eid in response["evidence_ids"]]
                 assigned = self.db.get("assignment_items", action["assignment_item_id"]) if action.get("assignment_item_id") else None
                 target = (assigned or {}).get("snapshot") or {}
@@ -1551,14 +1587,14 @@ class ActivityEngine:
                         "kind": "transcription", "status": "queued", "input_snapshot": snapshot})
                 job = self.db.get("activity_jobs", job_id)
             snapshot = job["input_snapshot"]
-            with self.ctx.ai.reading_handwriting() if snapshot.get("handwriting") else nullcontext():
+            with self.ctx.ai.photo_reader(snapshot["model"]) if snapshot.get("handwriting") else nullcontext():
                 if tuple(self.ctx.ai.selection()) != (snapshot["provider"], snapshot["model"]):
                     raise TutorConflict("Use the original transcription provider when recovering this saved request")
             images = [(self.ctx.file_bytes(e["path"], e["sha256"]), e["mime_type"]) for e in snapshot["images"]]
             if any(mime not in ("image/jpeg", "image/png", "image/webp") for _, mime in images):
                 raise TutorError("Use a JPEG, PNG or WebP photo")
             playback = self.db.get("lesson_playback", session_id)
-            reading = self.ctx.ai.reading_handwriting() if snapshot.get("handwriting") else nullcontext()
+            reading = self.ctx.ai.photo_reader(snapshot["model"]) if snapshot.get("handwriting") else nullcontext()
             with (self.ctx.ai.scoped(playback["generation_scope_id"]) if playback.get("generation_scope_id") else nullcontext()), self.ctx.ai.identified(job_id), reading:
                 proposed = TranscriptionReply.model_validate(self.ctx.ai.generate(snapshot["prompt"], images=images,
                     schema=TranscriptionReply, instructions="Transcribe observed work only. Do not assess or invent an answer.", max_output=2048)).model_dump()
