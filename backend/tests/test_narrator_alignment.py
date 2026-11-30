@@ -57,6 +57,37 @@ def test_short_portuguese_cue_can_use_context_but_never_cross_an_activity_stop()
         align_emissions(np.full_like(logp, -4), times, [{'text': 'Cat sits.'}], vocab, len(times)*.02)
 
 
+def test_short_line_inside_a_long_reading_is_bracketed_by_clear_neighbours_only():
+    # One reading longer than a short activity: seven earlier sentences, then the dialogue.
+    earlier=['Cat sat.','Dog ran.','Sun set.','We ate.','Rain fell.','Bells rang.','Kids sang.']
+    lines=earlier+['Oh, yes.','It says so right here.','The policeman turned back.']
+    rows=[{'text':t,'kind':'book','_alignment_boundary_before':i==0} for i,t in enumerate(lines)]
+    text='|'.join(normalize(t,language='en-US').replace(' ','|') for t in lines)
+    logp,times,vocab=acoustic(text)
+    # Fast speech: four letters of the short line are barely heard.
+    start=text.index('says')
+    for offset in (0,2,5,8):
+        frame=(start+offset)*3+1
+        logp[frame:frame+2,vocab[text[start+offset]]]=-4
+    duration=len(times)*.02
+    result=align_emissions(logp,times,rows,vocab,duration,'en-US')
+    assert result['alignment']['short_utterance_groups']==[[7,8,9]]
+    # Never across an activity stop, nor with an uncertain neighbour.
+    for boundary in (8,9):
+        cut=[{**r,'_alignment_boundary_before':i in (0,boundary)} for i,r in enumerate(rows)]
+        try:groups=align_emissions(logp,times,cut,vocab,duration,'en-US')['alignment']['short_utterance_groups']
+        except AlignmentError:continue
+        # A stop before the line makes it a short activity of its own (the earlier rule).
+        assert boundary==8 and groups==[[8,9]]
+    blurred=logp.copy()
+    after=text.index('policeman')
+    blurred[after*3+1:(after+9)*3,:]=np.log(1/len(vocab))
+    with pytest.raises(AlignmentError):align_emissions(blurred,times,rows,vocab,duration,'en-US')
+    # Missing speech is still missing.
+    gone,clock,lexicon=acoustic(text.replace('|it|says|so|right|here',''))
+    with pytest.raises(AlignmentError):align_emissions(gone,clock,rows,lexicon,len(clock)*.02,'en-US')
+
+
 def test_numeric_year_accepts_only_the_same_year_actually_heard_at_its_position():
     logp,times,vocab=acoustic('work|began|in|fourteen|twenty|one|and|ended')
     rows=[{'text':'Work began in 1421.'},{'text':'And ended.'}]

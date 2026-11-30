@@ -393,6 +393,18 @@ def align_emissions(logp, times, sentences, vocab, duration, language='pt-BR'):
                 if float(np.mean(combined))>=.80 and sum(p<.12 for p in combined)/len(combined)<=.12:
                     short_groups.append(selected)
                     continue
+            # Inside a longer reading ("Oh, yes. It says so right here."), a short
+            # line is bracketed by its neighbours: accept it only when both
+            # adjacent sentences of the same activity and kind align clearly on
+            # their own, so its range is fixed by measured speech on each side.
+            neighbours=(number-1,number+1)
+            if (0<number<len(sentences)-1 and number not in protected and number+1 not in protected
+                    and all(sentences[i].get('kind')==sentences[number].get('kind') for i in neighbours)
+                    and all(float(np.mean(sentence_probabilities[i]))>=.90
+                            and sum(p<.12 for p in sentence_probabilities[i])/len(sentence_probabilities[i])<=.05
+                            for i in neighbours)):
+                short_groups.append([number-1,number,number+1])
+                continue
         # A printed choice label such as "C." is part of its following option,
         # not a complete spoken sentence. Validate that reading unit together,
         # only inside one source range and never at/across an activity cut.
