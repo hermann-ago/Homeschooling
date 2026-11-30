@@ -225,6 +225,18 @@ def ctc_path(logp, tokens, blank):
     return [sorted(span) for span in spans]
 
 
+def _bracketed(number, sentences, protected, sentence_probabilities):
+    """Both neighbours of this sentence are in its activity, of its kind, and clearly aligned,
+    so measured speech fixes where it starts and ends."""
+    import numpy as np
+    neighbours = (number - 1, number + 1)
+    return (0 < number < len(sentences) - 1 and number not in protected and number + 1 not in protected
+            and all(sentences[i].get('kind') == sentences[number].get('kind') for i in neighbours)
+            and all(float(np.mean(sentence_probabilities[i])) >= .90
+                    and sum(p < .12 for p in sentence_probabilities[i]) / len(sentence_probabilities[i]) <= .05
+                    for i in neighbours))
+
+
 def align_emissions(logp, times, sentences, vocab, duration, language='pt-BR'):
     """Checked acoustic timings; rejects missing/low-confidence script coverage."""
     import numpy as np
@@ -377,6 +389,15 @@ def align_emissions(logp, times, sentences, vocab, duration, language='pt-BR'):
         low = sum(p < .12 for p in probabilities) / len(probabilities)
         if confidence >= .48 and low <= .18:
             continue
+        # A one-word exclamation ("Ha!", "Oh!") may be voiced as a laugh or a
+        # sound the recognizer does not spell. Take its place between two
+        # neighbours of the same activity and kind that align clearly.
+        if (any(s.get('_alignment_boundary_before') for s in sentences)
+                and len(texts[number].split())==1 and len(texts[number])<=3
+                and sentences[number]['text'].strip().rstrip('”’"\'').endswith('!')
+                and _bracketed(number,sentences,protected,sentence_probabilities)):
+            short_groups.append([number-1,number,number+1])
+            continue
         # Very short spoken cues or glossary entries give CTC little context.
         # Verify them within a bounded spoken unit in the SAME engine activity,
         # retaining a strict individual confidence floor. Never cross a stop,
@@ -397,12 +418,7 @@ def align_emissions(logp, times, sentences, vocab, duration, language='pt-BR'):
             # line is bracketed by its neighbours: accept it only when both
             # adjacent sentences of the same activity and kind align clearly on
             # their own, so its range is fixed by measured speech on each side.
-            neighbours=(number-1,number+1)
-            if (0<number<len(sentences)-1 and number not in protected and number+1 not in protected
-                    and all(sentences[i].get('kind')==sentences[number].get('kind') for i in neighbours)
-                    and all(float(np.mean(sentence_probabilities[i]))>=.90
-                            and sum(p<.12 for p in sentence_probabilities[i])/len(sentence_probabilities[i])<=.05
-                            for i in neighbours)):
+            if _bracketed(number,sentences,protected,sentence_probabilities):
                 short_groups.append([number-1,number,number+1])
                 continue
         # A printed choice label such as "C." is part of its following option,

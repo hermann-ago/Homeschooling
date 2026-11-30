@@ -88,6 +88,29 @@ def test_short_line_inside_a_long_reading_is_bracketed_by_clear_neighbours_only(
     with pytest.raises(AlignmentError):align_emissions(gone,clock,rows,lexicon,len(clock)*.02,'en-US')
 
 
+def test_one_word_exclamation_voiced_as_a_sound_takes_its_place_between_clear_neighbours():
+    lines=['Said something about her house.','Ha!','What a selfish notion.']
+    rows=[{'text':t,'kind':'book','_alignment_boundary_before':i==0} for i,t in enumerate(lines)]
+    text='said|something|about|her|house|ha|what|a|selfish|notion'
+    logp,times,vocab=acoustic(text)
+    at=text.index('|ha|')+1
+    # A laugh: nothing the recognizer spells as "ha".
+    logp[at*3+1:at*3+6,vocab['h']]=-14
+    logp[at*3+1:at*3+6,vocab['a']]=-14
+    duration=len(times)*.02
+    result=align_emissions(logp,times,rows,vocab,duration,'en-US')
+    assert result['alignment']['short_utterance_groups']==[[0,1,2]]
+    # Only an exclamation, only inside one activity, only with clear neighbours.
+    plain=[{**r,'text':'Ha.'} if i==1 else r for i,r in enumerate(rows)]
+    with pytest.raises(AlignmentError):align_emissions(logp,times,plain,vocab,duration,'en-US')
+    cut=[{**r,'_alignment_boundary_before':i in (0,1)} for i,r in enumerate(rows)]
+    with pytest.raises(AlignmentError):align_emissions(logp,times,cut,vocab,duration,'en-US')
+    blurred=logp.copy()
+    after=text.index('selfish')
+    blurred[after*3+1:(after+7)*3,:]=np.log(1/len(vocab))
+    with pytest.raises(AlignmentError):align_emissions(blurred,times,rows,vocab,duration,'en-US')
+
+
 def test_numeric_year_accepts_only_the_same_year_actually_heard_at_its_position():
     logp,times,vocab=acoustic('work|began|in|fourteen|twenty|one|and|ended')
     rows=[{'text':'Work began in 1421.'},{'text':'And ended.'}]
