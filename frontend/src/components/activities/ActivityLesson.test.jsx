@@ -33,6 +33,18 @@ describe('Shared activity lesson', () => {
     expect(finished).toBeUndefined();
   });
 
+  it('waits for the child after narrating book work done away from the screen', async () => {
+    const work = makeActivity({ kind: 'explain_or_observe', origin: 'required_book',
+      content: { text: 'Complete the Mental Math activity in your other booklet.' },
+      interaction: { id: 'work', status: 'ready_to_continue' } });
+    api.state.mockResolvedValue(makeState(work));
+    let finished = 'unset';
+    show({ renderNarration: ({ complete }) => { finished = complete; return null; } });
+    await screen.findByRole('button', { name: 'Continue lesson', exact: true });
+    expect(finished).toBeUndefined();
+    expect(api.event).not.toHaveBeenCalled();
+  });
+
   it.each([
     ['introduce', 'pending', false, 'Continue lesson'],
     ['read_source', 'answered', false, 'Continue lesson'],

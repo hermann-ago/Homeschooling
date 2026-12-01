@@ -401,8 +401,10 @@ export default function ActivityLesson({ sessionId, nextPreview, language = 'en-
         working || uploadingSnap.current || document.activeElement?.matches('textarea, input, [contenteditable="true"]')) return;
     return event(type, payload);
   };
+  // Book work done away from the screen (another booklet, the video) waits for the child.
+  const bookWork = activity?.kind === 'explain_or_observe' && activity.origin === 'required_book';
   const listenOnly = ['introduce', 'explain_or_observe', 'visual_demonstration'].includes(activity?.kind)
-    && canContinue && !needsResponse(activity) && !activity.content?.video && !activity.content?.parent_check
+    && !bookWork && canContinue && !needsResponse(activity) && !activity.content?.video && !activity.content?.parent_check
     && !activity.fix && !snapMode && !paced && !workGroup && !state.orientation;
   const blockRepeat = (keyEvent) => { if (keyEvent.repeat && ['Enter', ' '].includes(keyEvent.key)) keyEvent.preventDefault(); };
   const mainStep = !paced && !snapMode && !parentCheck && (state.on_break || sourceIssue || activity?.kind === 'read_source' && activity.status === 'pending'
