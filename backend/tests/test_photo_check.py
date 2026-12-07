@@ -332,11 +332,22 @@ def test_a_clear_miss_in_hands_on_work_is_fixed_like_any_answer_and_a_grown_up_m
     assert harness.ctx.store.get('lesson_actions', step['id'])['status'] == 'answered'
 
 
-def test_a_grown_up_cannot_pass_ordinary_answers_from_the_tracker(harness, monkeypatch):
+def test_a_grown_up_can_pass_an_answer_the_check_misread(harness, monkeypatch):
+    """Lucas's diagram: the reader missed a small AJ label three times; a parent saw it in the book."""
     engine, state, question = lesson(harness, monkeypatch)
-    monkeypatch.setattr(harness.ctx.ai, 'generate', reader('Not yet', 'He fought them', feedback='Look again.'))
+    monkeypatch.setattr(harness.ctx.ai, 'generate', reader('Partly correct', 'He fought them', feedback='Look again.'))
     state = snap(harness, engine, state)
-    with pytest.raises(TutorConflict):
+    assert state['progress']['items'][0]['outcome'] == 'fix'
+    action = harness.ctx.store.get('lesson_actions', question['id'])
+    assert action['review_id']  # the misread verdict scheduled practice
+    graded = harness.ctx.store.find('attempts', session_id=state['session_id'])
+    state = event(engine, state, 'grown_up_checked', {'activity_id': question['action_id']})
+    assert state['progress']['items'][0]['outcome'] == 'done'
+    assert harness.ctx.store.get('lesson_actions', question['id'])['status'] == 'answered'
+    assert harness.ctx.store.find('attempts', session_id=state['session_id']) == graded  # the check's verdict is kept, no new grade
+    review = harness.ctx.store.get('reviews', action['review_id'])
+    assert review['status'] == 'Withdrawn' and review['next_due'] is None
+    with pytest.raises(TutorConflict):  # passed once; nothing left to pass
         event(engine, state, 'grown_up_checked', {'activity_id': question['action_id']})
 
 

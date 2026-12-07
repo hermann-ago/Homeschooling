@@ -80,11 +80,16 @@ def fingerprint(ctx, document):
     return data
 
 
-def key_start(prints, whole_document=False):
-    """0-based index where the key begins, or None."""
+def key_start(prints, whole_document=False, after=0):
+    """0-based index where the key begins, or None.
+
+    In a lesson's own book the key section comes after the lesson (`after`, the 0-based
+    index of its first page): a course book's introduction can have an "Answer Key"
+    paragraph saying the key is sold separately, and starting there would take the
+    contents page, which lists every lesson's label, as the key."""
     if whole_document:
         return 0
-    return next((i for i, heading in enumerate(prints['heading']) if heading), None)
+    return next((i for i, heading in enumerate(prints['heading']) if heading and i >= after), None)
 
 
 def key_pages(prints, start, label, opening_only=False):
@@ -170,7 +175,7 @@ def for_lesson(ctx, topic, selected):
     # A labelled key section in the lesson's own books.
     for document, pages in lesson:
         prints = fingerprint(ctx, document)
-        start = key_start(prints)
+        start = key_start(prints, after=min(pages) - 1)
         if start is None:
             continue
         marks = [prints['labels'][p - 1] for p in pages if 0 < p <= len(prints['labels'])]

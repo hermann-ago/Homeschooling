@@ -148,9 +148,12 @@ it('sends marks the tutor could not make out to a grown-up, who can pass them fr
   expect(grownUp).toHaveBeenCalledWith('a2');
 });
 
-it('does not offer the grown-up pass for an ordinary answer to fix', () => {
+it('lets a grown-up pass an answer to fix that the photo check misread, with fixing still first', () => {
+  const grownUp = vi.fn();
   const progress = { items: [{ id: 'a1', outcome: 'first_try' }, { id: 'a2', outcome: 'fix', check: { prompt: 'A__inatura', feedback: 'Count the letters s.' } }] };
-  render(<ProgressDots progress={progress} currentId="a3" onFix={vi.fn()} onRetry={vi.fn()} onGrownUp={vi.fn()} />);
+  render(<ProgressDots progress={progress} currentId="a3" onFix={vi.fn()} onRetry={vi.fn()} onGrownUp={grownUp} />);
   fireEvent.click(screen.getByRole('button', { name: '1 to look at' }));
-  expect(screen.queryByRole('button', { name: '✓ A grown-up says it looks good' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'Fix it now' })).toBeTruthy();
+  fireEvent.click(screen.getByRole('button', { name: '✓ A grown-up says it looks good' }));
+  expect(grownUp).toHaveBeenCalledWith('a2');
 });

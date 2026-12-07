@@ -138,8 +138,8 @@ def _latest(jobs, action_id):
 def unsettled(checked):
     """A photo check that could not decide an answer it saw: the marks were unreadable, or the
     answer it read depends on what the photo cannot show (a map, a count done together). A
-    grown-up who looked can settle it. An exercise missing from the photo needs another photo,
-    and an answer the check found wrong still waits for a fix."""
+    grown-up who looked can settle it, and the tracker asks for one. An answer the check found
+    wrong, or one missing from the photo, asks for a fix; a grown-up may still pass it."""
     if not checked:
         return False
     return (checked.get('result') == 'Unreadable' or bool(checked.get('uncertain'))
@@ -316,14 +316,20 @@ def apply(engine, tx, session, action, interaction, event, payload, operation_id
         tx.update('activity_jobs', latest['id'], {'status': 'queued', 'error': None})
         return
     if event == 'grown_up_checked':
-        # A grown-up looked at work the photo check could not settle: hands-on work it could not
-        # see or marked to fix, or any book answer it could not decide (unsettled). As with a
-        # grown-up check during the step, the event log keeps it; no answer is assessed.
+        # A grown-up looked at the work in the book and passes it: work the check could not
+        # settle, or an answer it sent back to fix (a photo reader can miss a small label or a
+        # comma). As with a grown-up check during the step, the event log keeps it; the check's
+        # own verdict and attempts stay as they were, and no new grade is recorded. The review
+        # that verdict scheduled is withdrawn: the grown-up found nothing to practise.
         failed = target['status'] == 'checking' and latest and latest['status'] == 'failed'
-        checked = next((r for r in ((latest or {}).get('result') or {}).get('items', []) if r['item_id'] == target['action_id']), None)
-        if not (target['status'] == 'fix' and (hands_on(target) or unsettled(checked)) or failed and hands_on(target)):
-            raise TutorConflict('Only work the photo check could not settle can be confirmed by a grown-up')
+        if not (target['status'] == 'fix' or failed and hands_on(target)):
+            raise TutorConflict('Only work the photo check sent back can be confirmed by a grown-up')
         tx.update('lesson_actions', target['id'], {'status': 'answered', 'next_prompt': None})
+        review = tx.get('reviews', target['review_id']) if target.get('review_id') else None
+        if review and review['evidence_session_id'] == session['id'] and review['status'] == 'Open':
+            tx.update('reviews', review['id'], {'status': 'Withdrawn', 'last_outcome': 'Passed by a grown-up',
+                'next_due': None, 'next_prompt': None,
+                'evidence': (review.get('evidence') or '') + '\nA grown-up looked at the work and passed it.'})
         return
     # fix_work: open a checked exercise again, then return to this place.
     if fixing(action):

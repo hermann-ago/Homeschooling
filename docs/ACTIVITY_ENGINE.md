@@ -304,8 +304,10 @@ child was on. An answer the check saw but could not decide (`photo_check.unsettl
 marks it could not read, or an answer it read but could not verify from the page,
 such as a count made on a map) is `grown_up`: besides a new photo, **A grown-up
 says it looks good** (`grown_up_checked`) marks it done without a grade. An
-exercise missing from the photo, or an answer the check found wrong, still waits
-for a fix. Finish waits for running checks. Anything still `fix` at the end is
+exercise missing from the photo, or an answer the check found wrong, asks for a
+fix first, but a grown-up who looked at the page may pass it too (a photo reader
+can miss a small label or a comma): the check's verdict and attempts stay as they
+were, and the review that verdict scheduled is withdrawn. Finish waits for running checks. Anything still `fix` at the end is
 recorded as "to practise" (`completion_summary.photo_checks`) and is not carried
 into later lessons as pending work.
 
@@ -319,8 +321,8 @@ describes the child's marks and judges them against the task and its key
 Whatever the reader is unsure of, even a "Correct", is `Unreadable`: the
 tracker shows it as `grown_up` ("for a grown-up to look at") and **Looks good**
 (`grown_up_checked`) marks it done without a grade; a grown-up may also pass
-hands-on work marked to fix, or whose check failed. Other answers can be passed
-this way only when their check could not settle them (above).
+hands-on work marked to fix, or whose check failed, and any other answer sent
+back to fix (above).
 
 Rehearse offline with `backend/dev/activity_demo.py --practice-sections` (the
 `photo-demo` launch configuration): the mocked check takes five seconds and

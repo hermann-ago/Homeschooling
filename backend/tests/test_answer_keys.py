@@ -39,6 +39,16 @@ def test_portuguese_headings_and_labels_are_recognised():
     assert answer_keys.key_pages(f, 1, ('lesson', 3)) == [3]
 
 
+def test_a_course_book_whose_introduction_mentions_a_key_has_none_before_the_lesson():
+    """An "Answer Key" paragraph in the introduction, then the contents listing every lesson."""
+    f = answer_keys.fingerprint_of(['About This Course\nAnswer Key\nA Level 4 Answer Key is available as a free download.',
+                                    'Table of Contents\nLesson 35 ..... 146\nLesson 36 ..... 150', 'Lesson 36\nDiagram the sentence.'])
+    assert answer_keys.key_start(f) == 0                 # the old reading: a key from the introduction on
+    assert answer_keys.key_start(f, after=2) is None      # but nothing after the lesson's own page
+    booklet = prints(BOOKLET)
+    assert answer_keys.key_start(booklet, after=1) == 2   # a test booklet's key still follows its tests
+
+
 def test_books_without_a_key_heading_have_no_key():
     assert answer_keys.key_start(prints([['Chapter 1'], ['Answers are in your heart.']])) is None
     assert answer_keys.key_start(prints([['Chapter 1']]), whole_document=True) == 0
